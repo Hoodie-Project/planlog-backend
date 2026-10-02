@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -122,5 +123,19 @@ export class AuthController {
       ? Math.min(30, Math.max(1, Math.trunc(parsed)))
       : 10;
     return this.authService.getRecentActivities(user.id, limit);
+  }
+
+  @Delete('me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '회원 탈퇴',
+    description: [
+      '본인 계정과 연관 데이터(저장코스/찜/스탬프/매칭옵트인/알림설정/코스피드백/기록)를 모두 삭제합니다. 되돌릴 수 없습니다.',
+      '게스트 계정도 삭제 가능 — 단, 재로그인하면 같은 아이디로 빈 계정이 새로 생성됩니다(데이터는 복구되지 않음).',
+    ].join('\n'),
+  })
+  withdraw(@CurrentUser() user: User) {
+    return this.authService.withdraw(user.id);
   }
 }

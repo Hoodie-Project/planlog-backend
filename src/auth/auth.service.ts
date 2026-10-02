@@ -181,6 +181,18 @@ export class AuthService {
       .slice(0, limit);
   }
 
+  /**
+   * 회원 탈퇴 — User row 완전 삭제. 연관 데이터(SavedCourse/Bookmark/Stamp/
+   * MatchOptIn/NotificationSettings/CourseFeedback/TravelRecord)는 schema.prisma의
+   * onDelete: Cascade로 DB가 자동 삭제한다(별도 트랜잭션 불필요).
+   * 게스트 계정도 동일하게 삭제 가능 — 재로그인 시 guestLogin이 같은 providerId로
+   * 다시 생성하므로 심사용 계정이 영구히 사라지지 않는다.
+   */
+  async withdraw(userId: string): Promise<{ withdrawn: true }> {
+    await this.prisma.user.delete({ where: { id: userId } });
+    return { withdrawn: true };
+  }
+
   private async fetchKakaoProfile(accessToken: string): Promise<KakaoProfile> {
     let res: Response;
     try {
