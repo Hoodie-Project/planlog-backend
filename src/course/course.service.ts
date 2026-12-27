@@ -176,15 +176,10 @@ export class CourseService {
       );
     }
 
-    // 출발지가 존과 떨어져 있으면 첫 구간은 걷지 않고 대중교통으로 이동한다고 본다
-    let startsFar = false;
-    let nearestToStart = 0;
     if (explicitStart) {
       const nearestMeters = Math.min(
         ...spotPool.map((c) => haversineMeters(explicitStart, c.pos)),
       );
-      nearestToStart = nearestMeters;
-      startsFar = nearestMeters > maxLeg;
       const firstLeg = this.legTransport(transport, nearestMeters, true);
       const nearestMinutes = travelMinutes(nearestMeters, firstLeg);
       if (nearestMinutes > START_ZONE_MAX_MINUTES) {
@@ -225,21 +220,17 @@ export class CourseService {
       const available = spotPool.filter((c) => !used.has(c.raw.contentid));
       if (available.length === 0) break;
 
-      // 1일차는 출발좌표 우선, 이후엔 매일 새 밀집 클러스터에서 시작(지역 탐색 + 다양성)
-      const start = d === 0 ? explicitStart : null;
-      // 출발지가 멀면 가장 가까운 외딴 곳 하나에 묶이지 않도록, 존 입구 쪽 밀집 지역에서 시작한다
-      const routeStart =
-        start && startsFar
-          ? this.pickAnchorRandom(
-              available.filter(
-                (c) =>
-                  haversineMeters(start, c.pos) <=
-                  nearestToStart + ENTRY_RANGE_METERS,
-              ),
-              maxLeg,
-              rng,
-            )
-          : (start ?? this.pickAnchorRandom(available, maxLeg, rng));
+      // 1일차는 출발좌표에서, 이후엔 전날 마지막 장소(숙소)에서 출발한다
+      const prevItem = days[d - 1]?.items.at(-1);
+      const start =
+        d === 0 ? explicitStart : toLatLng(prevItem?.mapX, prevItem?.mapY);
+      const routeStart = this.pickRouteStart(
+        available,
+        start,
+        d > 0,
+        maxLeg,
+        rng,
+      );
       const anchor = start ?? routeStart;
 
       const daySpots =
@@ -657,6 +648,31 @@ export class CourseService {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+  }
+
+  /**
+   * 그날 동선을 시작할 지점. 출발지가 관광지와 가까우면 출발지 그대로 쓰고,
+   * 멀면 외딴 곳 하나에 묶이지 않도록 가까운 쪽의 밀집 지역을 고른다.
+   * 2일차부터는(explore) 전날과 다른 동네를 보도록 숙소에서 갈 만한 범위의 밀집 지역을 고른다.
+   */
+  private pickRouteStart(
+    available: Candidate[],
+    start: LatLng | null,
+    explore: boolean,
+    maxLeg: number,
+    rng: Rng,
+  ): LatLng {
+    if (!start) return this.pickAnchorRandom(available, maxLeg, rng);
+    const nearest = Math.min(
+      ...available.map((c) => haversineMeters(start, c.pos)),
+    );
+    if (!explore && nearest <= maxLeg) return start;
+    const reach = nearest + ENTRY_RANGE_METERS;
+    return this.pickAnchorRandom(
+      available.filter((c) => haversineMeters(start, c.pos) <= reach),
+      maxLeg,
+      rng,
+    );
   }
 
   /** 밀집도+감성점수 상위 후보 중 가중 랜덤으로 출발 클러스터 선택 */
