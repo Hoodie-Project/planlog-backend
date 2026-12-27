@@ -27,7 +27,13 @@ interface GoCampingRawItem {
   mapY?: string;
   tel?: string;
   firstImageUrl?: string;
-  animalCmgCl?: string; // 반려동물 출입 (가능/불가능)
+  animalCmgCl?: string; // 반려동물 출입 (가능/가능(소형견)/불가능)
+  intro?: string; // 소개
+  featureNm?: string; // 특징
+  sbrsCl?: string; // 부대시설(쉼표 구분)
+  resveUrl?: string;
+  homepage?: string;
+  manageSttus?: string; // 운영상태 (운영/휴장)
 }
 
 export class CampingQueryDto {
@@ -76,6 +82,11 @@ export class CampingDto {
   @ApiPropertyOptional() tel?: string;
   @ApiPropertyOptional() image?: string;
   @ApiProperty({ description: '반려동물 동반 가능 여부' }) petAllowed: boolean;
+  @ApiPropertyOptional({ description: '소개글' }) overview?: string;
+  @ApiPropertyOptional({ type: [String], description: '부대시설' })
+  facilities?: string[];
+  @ApiPropertyOptional({ description: '예약 또는 홈페이지 URL' })
+  reservationUrl?: string;
 }
 
 @Injectable()
@@ -84,17 +95,8 @@ export class CampingService {
 
   /** 강원도 고캠핑 캠핑장 조회 (GoCamping basedList → 강원 필터) */
   async findCampings(query: CampingQueryDto): Promise<CampingDto[]> {
-    // basedList 는 지역 파라미터가 없어 넉넉히 받아 강원도만 필터링한다.
-    const { items } = await this.tourApi.getList<GoCampingRawItem>(
-      GOCAMPING_SERVICE,
-      'basedList',
-      { numOfRows: 4000, pageNo: 1 },
-    );
-
     const petOnly = query.petOnly === 'true';
-    let campings = items
-      .filter((c) => (c.doNm ?? '').includes('강원'))
-      .map((c) => this.toDto(c));
+    let campings = await this.findAllInGangwon();
 
     if (petOnly) {
       campings = campings.filter((c) => c.petAllowed);
@@ -114,6 +116,22 @@ export class CampingService {
     return campings.slice(start, start + (query.numOfRows ?? 20));
   }
 
+  /** 운영 중인 강원 캠핑장 전체 */
+  async findAllInGangwon(): Promise<CampingDto[]> {
+    // basedList 는 지역 파라미터가 없어 넉넉히 받아 강원도만 필터링한다.
+    const { items } = await this.tourApi.getList<GoCampingRawItem>(
+      GOCAMPING_SERVICE,
+      'basedList',
+      { numOfRows: 4000, pageNo: 1 },
+    );
+    return items
+      .filter((c) => (c.doNm ?? '').includes('강원'))
+      .filter((c) => !c.manageSttus || c.manageSttus === '운영')
+      // 특정 기관·지역민 전용 시설은 여행자가 이용할 수 없다
+      .filter((c) => !/수련원|수련관|연수원/.test(c.facltNm ?? ''))
+      .map((c) => this.toDto(c));
+  }
+
   private toDto(c: GoCampingRawItem): CampingDto {
     const pet = (c.animalCmgCl ?? '').trim();
     return {
@@ -128,6 +146,12 @@ export class CampingService {
       tel: c.tel || undefined,
       image: c.firstImageUrl || undefined,
       petAllowed: pet !== '' && pet !== '불가능',
+      overview: c.intro || c.lineIntro || c.featureNm || undefined,
+      facilities: (c.sbrsCl ?? '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean),
+      reservationUrl: c.resveUrl || c.homepage || undefined,
     };
   }
 }

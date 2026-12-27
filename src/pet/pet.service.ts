@@ -47,6 +47,24 @@ export class PetService {
     }
   }
 
+  /** 강원 반려동물 동반 가능 숙박 contentId 집합. 실패 시 빈 집합 */
+  async getPetStayIds(): Promise<Set<string>> {
+    try {
+      const raw = await this.fetchPetAreaList(
+        undefined,
+        ContentType.STAY,
+        300,
+        1,
+      );
+      return new Set(raw.map((it) => it.contentid));
+    } catch (e) {
+      this.logger.warn(
+        `반려동물 숙소 조회 실패(폴백): ${(e as Error).message}`,
+      );
+      return new Set();
+    }
+  }
+
   /** 특정 관광지의 반려동물 동반 조건 상세 (KorService2 detailPetTour2) */
   async getPetInfo(contentId: string): Promise<Record<string, unknown> | null> {
     const { items } = await this.tourApi.getList<Record<string, unknown>>(

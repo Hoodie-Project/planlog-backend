@@ -57,7 +57,12 @@ export class MatchService {
           },
           include: {
             user: {
-              select: { id: true, nickname: true, profileImage: true },
+              select: {
+                id: true,
+                nickname: true,
+                profileImage: true,
+                isGuest: true,
+              },
             },
           },
         });
@@ -65,7 +70,10 @@ export class MatchService {
           zone: mine.zone,
           zoneLabel: ZONE_META[mine.zone as Zone]?.label ?? mine.zone,
           travelDate: mine.travelDate.toISOString().slice(0, 10),
-          mates: others.map((o) => o.user),
+          mates: others.map(({ user: { isGuest, ...mate } }) => ({
+            ...mate,
+            isTrialAccount: isGuest,
+          })),
         };
       }),
     );

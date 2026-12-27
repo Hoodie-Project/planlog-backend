@@ -32,6 +32,8 @@ class MateDto {
   @ApiProperty() id: string;
   @ApiProperty({ example: '게스트_a1b2' }) nickname: string;
   @ApiProperty({ nullable: true }) profileImage: string | null;
+  @ApiProperty({ description: '심사·체험용 계정 여부(화면에서 구분 표시용)' })
+  isTrialAccount: boolean;
 }
 
 export class MateGroupDto {

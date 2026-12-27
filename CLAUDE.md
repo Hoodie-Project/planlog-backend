@@ -45,6 +45,11 @@ pm2로 함께 배포됨(운영 서버 별도 없음 — `DEPLOY.md` 참고).
   기존 코드로는 강원 관광지가 1,331곳 중 25곳만 조회됐다(2026-12-28 실측). 도메인 코드는 기존 시군구
   코드를 그대로 쓰고 `src/tour-api/area-code.ts` 가 요청·응답을 변환한다.
 
+- **TourAPI 초당 제한(서비스별 50회) 대응**은 `tour-api.service.ts` 가 맡는다: 호출 간격 30ms, 429·5xx·네트워크
+  오류 재시도, 같은 요청 합치기, 장애 시 메모리의 직전 응답(최대 24시간) 사용. DB 에는 저장하지 않는다.
+- **숙소의 캠핑 유형은 고캠핑과 합친다**: 고캠핑 항목은 contentId 가 `camp-<번호>` 다(`src/camping/camping-stay.ts`).
+  `petAllowed` 는 공사 데이터로 확인된 경우만 true/false, 모르면 생략한다. PET 코스는 확인된 숙소를 먼저 고른다.
+
 ### 코스 생성 알고리즘 (`src/course/course.service.ts`)
 
 - 입력: zone(필수), transport/style(기본 WALK/SOLO), spotCount(2~5), nights(0~2),

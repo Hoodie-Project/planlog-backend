@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { TourApiService } from '../tour-api/tour-api.service';
 import { TourRawItem } from '../tour-api/tour-api.types';
 import {
@@ -16,6 +16,14 @@ import {
 } from './dto/accommodation-query.dto';
 import { StayDto } from './dto/stay.dto';
 import { StayIntroDto } from './dto/stay-intro.dto';
+import { CampingDto, CampingService } from '../camping/camping.service';
+import {
+  CAMPING_STAY_PREFIX,
+  campingToRawStay,
+  sigunguCodeOf,
+} from '../camping/camping-stay';
+import { PetService } from '../pet/pet.service';
+import { normalizeSpotName } from '../related/related.service';
 
 const KOR_SERVICE = 'KorService2';
 /** 시군구별 앵커(관광지 중심점) 계산용 표본 개수 */
@@ -67,17 +75,25 @@ const AMENITY_LABELS: Record<string, string> = {
 
 /** 존 단위 조회 시 시군구별로 받아올 숙소 수 */
 const ZONE_STAY_ROWS = 300;
+/** 좌표 조회 시 반경 안에서 받아올 숙소 수(유형 필터 전) */
+const LOCATION_STAY_ROWS = 300;
 
 @Injectable()
 export class AccommodationService {
-  constructor(private readonly tourApi: TourApiService) {}
+  private readonly logger = new Logger(AccommodationService.name);
+
+  constructor(
+    private readonly tourApi: TourApiService,
+    private readonly camping: CampingService,
+    private readonly pet: PetService,
+  ) {}
 
   async findStays(query: AccommodationQueryDto): Promise<StayDto[]> {
     const sigunguCodes: (string | undefined)[] = query.zone
       ? ZONE_META[query.zone].sigunguCodes
       : [undefined];
 
-    const [results, anchors] = await Promise.all([
+    const [results, anchors, petIds, campings] = await Promise.all([
       Promise.all(
         // 목록이 가나다순이라 먼저 잘라내면 관광지와 가까운 숙소가 빠진다.
         // 존 조회는 전체를 받아 거리순 정렬·유형 필터 후 페이징한다.
@@ -90,13 +106,26 @@ export class AccommodationService {
       query.zone
         ? this.computeSigunguAnchors(ZONE_META[query.zone].sigunguCodes)
         : Promise.resolve(new Map<string, LatLng>()),
+      this.pet.getPetStayIds(),
+      query.zone ? this.loadCampings() : Promise.resolve([]),
     ]);
 
     let stays: StayDto[] = this.dedupe(results.flat()).map((raw) => ({
       ...toPlaceDto(raw),
       zone: query.zone ?? inferZone(raw.title, raw.sigungucode),
       stayType: this.classify(raw),
+      petAllowed: this.petAllowedOf(raw, petIds),
     }));
+    if (query.zone) {
+      const codes = new Set(sigunguCodes);
+      const inZone = campings.filter((c) =>
+        codes.has(sigunguCodeOf(c.sigungu)),
+      );
+      stays = this.mergeCampings(stays, inZone).map((st) => ({
+        ...st,
+        zone: query.zone,
+      }));
+    }
 
     if (anchors.size > 0) {
       stays = this.sortByZoneAnchor(stays, anchors);
@@ -180,35 +209,115 @@ export class AccommodationService {
   async findStaysByLocation(
     query: LocationAccommodationQueryDto,
   ): Promise<StayDto[]> {
-    const { items } = await this.tourApi.getList<StayRawItem>(
-      KOR_SERVICE,
-      'locationBasedList2',
-      {
+    const [{ items }, petIds, campings] = await Promise.all([
+      this.tourApi.getList<StayRawItem>(KOR_SERVICE, 'locationBasedList2', {
         mapX: query.mapX,
         mapY: query.mapY,
         radius: query.radius,
         contentTypeId: ContentType.STAY,
-        numOfRows: query.numOfRows,
-        arrange: 'E', // 거리순(이미지 있는 항목 우선)
-      },
-    );
+        numOfRows: LOCATION_STAY_ROWS,
+        arrange: 'E', // 거리순
+      }),
+      this.pet.getPetStayIds(),
+      this.loadCampings(),
+    ]);
 
-    let stays: StayDto[] = items.map((raw) => ({
+    const stays: StayDto[] = items.map((raw) => ({
       ...toPlaceDto(raw),
       zone: inferZone(raw.title, raw.sigungucode),
       stayType: this.classify(raw),
+      petAllowed: this.petAllowedOf(raw, petIds),
     }));
 
-    if (query.type) {
-      stays = stays.filter((s) => s.stayType === query.type);
+    const center = toLatLng(query.mapX, query.mapY);
+    const radius = query.radius ?? 5000;
+    const nearby = center
+      ? campings.filter((c) => {
+          const pos = toLatLng(c.mapX, c.mapY);
+          return pos !== null && haversineMeters(center, pos) <= radius;
+        })
+      : [];
+    let merged = this.mergeCampings(stays, nearby).map((s) => {
+      const pos = toLatLng(s.mapX, s.mapY);
+      if (s.dist || !center || !pos) return s;
+      return { ...s, dist: String(haversineMeters(center, pos)) };
+    });
+    merged.sort((x, y) => Number(x.dist ?? 1e9) - Number(y.dist ?? 1e9));
+
+    if (query.type) merged = merged.filter((s) => s.stayType === query.type);
+    if (query.petOnly === 'true') merged = merged.filter((s) => s.petAllowed);
+    return this.excludeIds(merged, query.excludeContentIds).slice(
+      0,
+      query.numOfRows ?? 20,
+    );
+  }
+
+  /** 고캠핑 목록. 실패해도 숙박 조회는 계속한다 */
+  private async loadCampings(): Promise<CampingDto[]> {
+    try {
+      return await this.camping.findAllInGangwon();
+    } catch (e) {
+      this.logger.warn(`고캠핑 조회 실패(폴백): ${(e as Error).message}`);
+      return [];
     }
-    return this.excludeIds(stays, query.excludeContentIds);
+  }
+
+  private toCampingStay(c: CampingDto): StayDto {
+    const raw = campingToRawStay(c);
+    return {
+      ...toPlaceDto(raw),
+      stayType: StayType.CAMPING,
+      petAllowed: c.petAllowed,
+    };
+  }
+
+  /** 숙박정보에 없는 캠핑장을 더하고, 양쪽에 다 있으면 반려동물 정보만 보완한다 */
+  private mergeCampings(stays: StayDto[], campings: CampingDto[]): StayDto[] {
+    const byName = new Map(
+      campings.map((c) => [normalizeSpotName(c.name), c] as const),
+    );
+    const merged = stays.map((s) => {
+      const name = normalizeSpotName(s.title);
+      const camp = byName.get(name);
+      if (!camp) return s;
+      byName.delete(name);
+      return { ...s, petAllowed: s.petAllowed ?? camp.petAllowed };
+    });
+    return [
+      ...merged,
+      ...[...byName.values()].map((c) => this.toCampingStay(c)),
+    ];
+  }
+
+  /** 반려동물 동반여행 서비스에 등록됐거나 이름에 명시된 경우만 가능으로 본다 */
+  private petAllowedOf(
+    raw: StayRawItem,
+    petIds: Set<string>,
+  ): boolean | undefined {
+    if (petIds.has(raw.contentid)) return true;
+    return /애견|반려/.test(raw.title ?? '') ? true : undefined;
   }
 
   /** 숙소 상세 (공통정보 + 숙박 특화 이용정보: 체크인/아웃, 객실 수, 부대시설 등) */
   async findDetail(
     contentId: string,
   ): Promise<StayDto & { overview?: string; intro?: StayIntroDto }> {
+    if (contentId.startsWith(CAMPING_STAY_PREFIX)) {
+      const id = contentId.slice(CAMPING_STAY_PREFIX.length);
+      const camp = (await this.loadCampings()).find((c) => c.contentId === id);
+      if (!camp) throw new NotFoundException('캠핑장을 찾을 수 없습니다.');
+      return {
+        ...this.toCampingStay(camp),
+        overview: camp.overview,
+        intro: {
+          infoCenter: camp.tel,
+          reservationUrl: camp.reservationUrl,
+          subFacility: camp.induty,
+          amenities: camp.facilities ?? [],
+        },
+      };
+    }
+
     // ⚠️ defaultYN/firstImageYN/addrinfoYN/mapinfoYN/overviewYN 파라미터는
     // TourAPI 쪽에서 INVALID_REQUEST_PARAMETER_ERROR 로 거부함(스펙 변경) — 주지 않으면
     // overview 포함 전체 필드가 기본으로 내려온다.
@@ -226,12 +335,16 @@ export class AccommodationService {
       } as unknown as StayDto & { overview?: string; intro?: StayIntroDto };
     }
 
-    const intro = await this.fetchIntro(contentId);
+    const [intro, petIds] = await Promise.all([
+      this.fetchIntro(contentId),
+      this.pet.getPetStayIds(),
+    ]);
 
     return {
       ...toPlaceDto(raw),
       zone: inferZone(raw.title, raw.sigungucode),
       stayType: this.classify(raw),
+      petAllowed: this.petAllowedOf(raw, petIds),
       overview: raw.overview,
       intro,
     };

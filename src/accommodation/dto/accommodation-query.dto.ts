@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBooleanString,
   IsEnum,
   IsInt,
   IsNumberString,
@@ -56,6 +57,14 @@ export class AccommodationQueryDto {
 }
 
 export class LocationAccommodationQueryDto {
+  @ApiPropertyOptional({
+    description: '반려동물 동반 가능이 확인된 숙소만',
+    default: false,
+  })
+  @IsOptional()
+  @IsBooleanString()
+  petOnly?: string;
+
   @ApiPropertyOptional({ description: '경도(X)', example: '128.8961' })
   @IsNumberString()
   mapX: string;

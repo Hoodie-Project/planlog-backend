@@ -33,6 +33,8 @@ import {
 import { CongestionService } from '../congestion/congestion.service';
 import { RelatedService, normalizeSpotName } from '../related/related.service';
 import { PetService } from '../pet/pet.service';
+import { CampingService } from '../camping/camping.service';
+import { campingToRawStay } from '../camping/camping-stay';
 import {
   buildPopularity,
   isCourseSpot,
@@ -92,6 +94,7 @@ export class CourseService {
     private readonly congestion: CongestionService,
     private readonly related: RelatedService,
     private readonly pet: PetService,
+    private readonly camping: CampingService,
   ) {}
 
   /**
@@ -469,7 +472,7 @@ export class CourseService {
         }),
       ),
     );
-    let items = results.flatMap((r) => r.items);
+    const items = results.flatMap((r) => r.items);
     // 반려동물 스타일이면 캠핑/펜션 위주로 우선 사용.
     // ⚠️ pickNearRandom 은 순수 거리 기준이라(스코어 미반영) 필터링된 풀이 너무
     // 작으면(예: 1~2곳) 그 좌표 반경 안에 하나도 없어 숙소 항목이 통째로 빠지는
@@ -479,9 +482,33 @@ export class CourseService {
       const petFiltered = items.filter((it) =>
         /펜션|캠핑|글램핑|풀빌라/.test(it.title),
       );
-      if (petFiltered.length >= 5) items = petFiltered;
+      const petStays = await this.collectPetStays(items, meta.sigunguCodes);
+      const petIds = new Set(petStays.map((it) => it.contentid));
+      const fallback = petFiltered.length >= 5 ? petFiltered : items;
+      return this.toCandidates([...petStays, ...fallback], meta.keywords).map(
+        (c) =>
+          petIds.has(c.raw.contentid)
+            ? { ...c, score: c.score + PET_PRIORITY_BONUS }
+            : c,
+      );
     }
     return this.toCandidates(items, meta.keywords);
+  }
+
+  /** 동반 가능이 확인된 숙소: 반려동물 동반여행 서비스 등록 숙박 + 고캠핑의 동반 가능 캠핑장 */
+  private async collectPetStays(
+    items: TourRawItem[],
+    sigunguCodes: string[],
+  ): Promise<TourRawItem[]> {
+    const [petIds, campings] = await Promise.all([
+      this.pet.getPetStayIds(),
+      this.camping.findAllInGangwon().catch(() => []),
+    ]);
+    const camps = campings
+      .filter((c) => c.petAllowed)
+      .map(campingToRawStay)
+      .filter((c) => c.sigungucode && sigunguCodes.includes(c.sigungucode));
+    return [...items.filter((it) => petIds.has(it.contentid)), ...camps];
   }
 
   /** 좌표 있는 항목만 후보화 + 감성 키워드/이미지 점수 부여 */
@@ -922,7 +949,11 @@ export class CourseService {
     if (!lunchDone && clock < LUNCH_UNTIL) pushMeal(pickMeal(), LUNCH_AFTER);
     if (!dinnerDone) pushMeal(pickMeal(), DINNER_AFTER);
     if (stayPool) {
-      const stay = this.pickNearRandom(stayPool, prevPos, used, rng, maxLeg);
+      // 반려동물 스타일이면 동반 가능이 확인된 숙소를 먼저 찾고, 근처에 없으면 전체에서 고른다
+      const confirmed = stayPool.filter((c) => c.score >= PET_PRIORITY_BONUS);
+      const stay =
+        this.pickNearRandom(confirmed, prevPos, used, rng, maxLeg) ??
+        this.pickNearRandom(stayPool, prevPos, used, rng, maxLeg);
       if (stay) {
         push(stay, CourseItemType.STAY, 0);
         used.add(stay.raw.contentid);

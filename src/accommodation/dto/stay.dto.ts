@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PlaceDto } from '../../common/dto/place.dto';
 import { StayType } from './accommodation-query.dto';
 
@@ -11,4 +11,10 @@ export class StayDto extends PlaceDto {
     example: StayType.HEALING,
   })
   stayType: StayType;
+
+  @ApiPropertyOptional({
+    description:
+      '반려동물 동반 가능 여부. 공사 데이터로 확인된 경우에만 true/false, 정보가 없으면 생략',
+  })
+  petAllowed?: boolean;
 }

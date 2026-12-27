@@ -11,14 +11,25 @@ type QueryValue = string | number | undefined | null;
 
 interface CacheEntry {
   expiresAt: number;
+  /** 이 시각까지는 TourAPI 장애 시 대체 응답으로 쓸 수 있다 */
+  staleUntil: number;
   data: unknown;
 }
+
+/** 다시 시도하면 풀릴 수 있는 일시 오류(초당 호출 제한·게이트웨이 오류·네트워크) */
+class RetryableTourApiError extends Error {}
+
+/** 초당 호출 제한(서비스별 50회)에 여유를 두고 호출 간격을 벌린다 */
+const MIN_CALL_INTERVAL_MS = 30;
+const RETRY_DELAYS_MS = [400, 1000, 2000];
+const MAX_CACHE_ENTRIES = 3000;
 
 /**
  * 한국관광공사 TourAPI 호출을 담당하는 단일 진입점.
  * - serviceKey 주입(Encoding 키를 추가 인코딩 없이 그대로 사용)
  * - MobileOS/MobileApp/_type 등 공통 파라미터 자동 부여
- * - 단기 메모리 TTL 캐시(개발계정 일일 트래픽 보호)
+ * - 단기 메모리 TTL 캐시(개발계정 일일 트래픽 보호) + 같은 요청 동시 호출 합치기
+ * - 초당 호출 제한 대응: 호출 간격 조절, 일시 오류 재시도, 장애 시 직전 응답(최대 24시간)으로 대체
  * - 응답 헤더 resultCode 검증 및 items 정규화(빈 문자열/단일객체 → 배열)
  *
  * 도메인 모듈은 이 서비스만 통해 외부를 호출한다. (원본 관광데이터는 DB에 적재하지 않음)
@@ -31,6 +42,10 @@ export class TourApiService {
   private readonly appName: string;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly cacheTtlMs = 1000 * 60 * 30; // 30분
+  private readonly staleTtlMs = 1000 * 60 * 60 * 24; // 24시간
+  private readonly inFlight = new Map<string, Promise<unknown>>();
+  /** 서비스별 다음 호출 가능 시각 */
+  private readonly nextSlot = new Map<string, number>();
 
   constructor(private readonly config: ConfigService) {
     this.serviceKey = this.config.get<string>('TOUR_API_KEY') ?? '';
@@ -83,23 +98,99 @@ export class TourApiService {
       return cached.data as TourApiResponse<T>;
     }
 
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) return pending as Promise<TourApiResponse<T>>;
+
+    const task = this.fetchWithRetry<T>(service, operation, url)
+      .then((data) => {
+        this.remember(cacheKey, data);
+        return data;
+      })
+      .catch((e: unknown) => {
+        if (cached && cached.staleUntil > Date.now()) {
+          this.logger.warn(
+            `TourAPI 장애로 직전 응답 사용: ${service}/${operation}`,
+          );
+          return cached.data as TourApiResponse<T>;
+        }
+        throw e;
+      })
+      .finally(() => this.inFlight.delete(cacheKey));
+    this.inFlight.set(cacheKey, task);
+    return task;
+  }
+
+  private remember(key: string, data: unknown): void {
+    const now = Date.now();
+    this.cache.delete(key);
+    this.cache.set(key, {
+      data,
+      expiresAt: now + this.cacheTtlMs,
+      staleUntil: now + this.staleTtlMs,
+    });
+    if (this.cache.size > MAX_CACHE_ENTRIES) {
+      const [oldest] = this.cache.keys();
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+  }
+
+  private async fetchWithRetry<T>(
+    service: string,
+    operation: string,
+    url: string,
+  ): Promise<TourApiResponse<T>> {
+    for (let attempt = 0; ; attempt++) {
+      await this.waitForSlot(service);
+      try {
+        return await this.fetchOnce<T>(operation, url);
+      } catch (e) {
+        if (!(e instanceof RetryableTourApiError)) throw e;
+        const delay = RETRY_DELAYS_MS[attempt];
+        if (delay === undefined) {
+          this.logger.error(`TourAPI 실패: ${operation} (${e.message})`);
+          throw new ServiceUnavailableException(
+            '관광 정보 서버가 잠시 혼잡해요. 잠시 후 다시 시도해 주세요.',
+          );
+        }
+        // 동시에 실패한 요청들이 같은 순간에 다시 몰리지 않게 흩는다
+        await this.sleep(delay + Math.random() * delay * 0.5);
+      }
+    }
+  }
+
+  private async waitForSlot(service: string): Promise<void> {
+    const now = Date.now();
+    const slot = Math.max(now, this.nextSlot.get(service) ?? 0);
+    this.nextSlot.set(service, slot + MIN_CALL_INTERVAL_MS);
+    if (slot > now) await this.sleep(slot - now);
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private async fetchOnce<T>(
+    operation: string,
+    url: string,
+  ): Promise<TourApiResponse<T>> {
     let res: Response;
+    let text: string;
     try {
       res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      text = await res.text();
     } catch (e) {
-      this.logger.error(`TourAPI 네트워크 오류: ${operation}`, e as Error);
-      throw new ServiceUnavailableException(
-        '관광 정보 서버 연결에 실패했습니다.',
-      );
+      throw new RetryableTourApiError((e as Error).message);
     }
 
+    if (res.status === 429 || res.status >= 500) {
+      throw new RetryableTourApiError(`HTTP ${res.status}`);
+    }
     if (!res.ok) {
       throw new ServiceUnavailableException(
         `관광 정보 서버 오류 (HTTP ${res.status})`,
       );
     }
 
-    const text = await res.text();
     let json: TourApiResponse<T>;
     try {
       json = JSON.parse(text) as TourApiResponse<T>;
@@ -122,10 +213,6 @@ export class TourApiService {
       throw new ServiceUnavailableException(`관광 정보 조회 실패: ${msg}`);
     }
 
-    this.cache.set(cacheKey, {
-      data: json,
-      expiresAt: Date.now() + this.cacheTtlMs,
-    });
     return json;
   }
 
