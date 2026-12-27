@@ -88,6 +88,12 @@ const STAY_ROWS = 300;
  */
 const START_ZONE_MAX_MINUTES = 120;
 
+/** 뚜벅이 코스: 관광지에서 이 거리(m) 안에 식당이 최소 몇 곳 있어야 하는지 */
+const WALKABLE_MEAL_METERS = 1500;
+const WALKABLE_MEAL_MIN = 2;
+/** 뚜벅이가 식당·숙소까지 걷는 거리의 상한(m, 약 45분). 넘으면 넣지 않는다 */
+const WALK_RELAX_METERS = 3000;
+
 /** 대표 이름이 같을 때 같은 장소로 볼 거리(m) */
 const SAME_PLACE_METERS = 3000;
 
@@ -149,6 +155,18 @@ export class CourseService {
         spotPool = [...boosted, ...fallback];
       }
     }
+    // 뚜벅이는 걸어갈 수 있는 식당이 있는 동네로 좁힌다(후보가 충분할 때만).
+    // 그러지 않으면 식당이 드문 존에서 식사하러 1시간 넘게 걷는 코스가 나온다.
+    if (transport === Transport.WALK) {
+      const walkable = spotPool.filter(
+        (c) =>
+          restaurantPool.filter(
+            (m) => haversineMeters(c.pos, m.pos) <= WALKABLE_MEAL_METERS,
+          ).length >= WALKABLE_MEAL_MIN,
+      );
+      if (walkable.length >= spotCount * dayCount * 3) spotPool = walkable;
+    }
+
     if (spotPool.length === 0) {
       throw new NotFoundException(
         '해당 감성존에서 좌표가 있는 관광지를 찾지 못했습니다.',
@@ -773,6 +791,12 @@ export class CourseService {
   /** 반경을 벗어나도 억지로 넣기보다 생략하는 게 나은 지점 — maxLeg 의 몇 배까지 봐줄지 */
   private static readonly NEAR_RANDOM_RELAX_FACTOR = 3;
 
+  /** 반경 안에 후보가 없을 때 넓혀 찾는 거리. 걷는 코스는 WALK_RELAX_METERS 를 넘기지 않는다 */
+  private relaxedMeters(maxLeg: number): number {
+    if (maxLeg < WALK_RELAX_METERS) return WALK_RELAX_METERS;
+    return maxLeg * CourseService.NEAR_RANDOM_RELAX_FACTOR;
+  }
+
   /**
    * 기준점 인근 미사용 후보 상위 5곳 중 가중 랜덤 1곳 (점심/저녁/숙소용).
    * maxLeg 을 주면 그 반경 내 후보를 우선하고, 없으면 maxLeg*3 까지 완화해서 찾는다.
@@ -804,9 +828,7 @@ export class CourseService {
       const relaxed =
         strict.length > 0
           ? strict
-          : avail.filter(
-              (x) => x.d <= maxLeg * CourseService.NEAR_RANDOM_RELAX_FACTOR,
-            );
+          : avail.filter((x) => x.d <= this.relaxedMeters(maxLeg));
       if (relaxed.length === 0) return null;
       pool = relaxed;
     }
@@ -848,9 +870,7 @@ export class CourseService {
 
     const strict = within(maxLeg);
     const relaxed =
-      strict.length > 0
-        ? strict
-        : within(maxLeg * CourseService.NEAR_RANDOM_RELAX_FACTOR);
+      strict.length > 0 ? strict : within(this.relaxedMeters(maxLeg));
     if (relaxed.length === 0) return null;
 
     const sorted = [...relaxed].sort(
