@@ -35,7 +35,7 @@ const ALLOWED_CATEGORY_PREFIXES = [
   'VE1102', // 기차역(폐역 등)
 ];
 const EXCLUDED_TITLE =
-  /사우나|찜질|한증막|체육|축구|야구|볼링|스쿼시|빙상장|경기장|하키|골프|안내센터|정보센터|여객터미널|복지관|노인회|휴게소|공항|캠핑|야영장|글램핑|카라반|펜션|리조트|프로샵|렌탈|수련원|영화관|시네마|묘역|신도비|협동조합/;
+  /사우나|찜질|한증막|체육|축구|야구|볼링|스쿼시|빙상장|경기장|하키|골프|안내센터|정보센터|여객터미널|복지관|노인회|휴게소|공항|캠핑|야영장|글램핑|카라반|펜션|리조트|프로샵|렌탈|수련원|영화관|시네마|묘역|신도비|협동조합|화장실|주차장|탐방안내소|비지터센터/;
 
 export function isCourseSpot(raw: TourRawItem): boolean {
   if (EXCLUDED_TITLE.test(raw.title ?? '')) return false;
@@ -43,6 +43,18 @@ export function isCourseSpot(raw: TourRawItem): boolean {
   if (!code) return true;
   if (ALLOWED_CATEGORY_PREFIXES.some((p) => code.startsWith(p))) return true;
   return !EXCLUDED_CATEGORY_PREFIXES.some((p) => code.startsWith(p));
+}
+
+/**
+ * 같은 장소가 여러 이름으로 등록된 경우를 찾기 위한 대표 이름.
+ * 예: "팔봉산(홍천)"·"팔봉산관광지" → "팔봉산", "정동진"·"정동진해변" → "정동진"
+ * 동명이소(대진항 고성/삼척)가 있으므로 반드시 거리와 함께 비교한다.
+ */
+export function spotBaseName(title: string): string {
+  return title
+    .replace(/[([].*?[)\]]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/(국민관광지|관광지|유원지|해수욕장|해변)$/, '');
 }
 
 /** 식사로 넣을 만한 곳인지 — 카페·제과·간이음식은 제외 */

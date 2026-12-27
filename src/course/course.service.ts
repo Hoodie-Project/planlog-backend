@@ -40,6 +40,7 @@ import {
   isCourseSpot,
   isMealPlace,
   matchesZoneMood,
+  spotBaseName,
 } from './spot-quality';
 
 const KOR_SERVICE = 'KorService2';
@@ -86,6 +87,9 @@ const STAY_ROWS = 300;
  * 뚜벅이는 짧은 거리, 렌터카는 먼 거리까지 자연스럽게 허용된다.
  */
 const START_ZONE_MAX_MINUTES = 120;
+
+/** 대표 이름이 같을 때 같은 장소로 볼 거리(m) */
+const SAME_PLACE_METERS = 3000;
 
 @Injectable()
 export class CourseService {
@@ -430,7 +434,22 @@ export class CourseService {
     for (const c of cands) {
       if (matchesZoneMood(c.raw, zone)) c.score += ZONE_MOOD_BONUS;
     }
-    return cands;
+    return this.mergeSamePlaces(cands);
+  }
+
+  /** 이름만 다른 같은 장소(대표 이름이 같고 가까운 곳)는 점수가 높은 하나만 남긴다 */
+  private mergeSamePlaces(cands: Candidate[]): Candidate[] {
+    const kept = new Map<string, Candidate[]>();
+    for (const c of [...cands].sort((a, b) => b.score - a.score)) {
+      const key = spotBaseName(c.raw.title);
+      const same = kept.get(key) ?? [];
+      const duplicated =
+        key.length >= 2 &&
+        same.some((o) => haversineMeters(o.pos, c.pos) <= SAME_PLACE_METERS);
+      if (!duplicated) kept.set(key, [...same, c]);
+    }
+    const survivors = new Set([...kept.values()].flat());
+    return cands.filter((c) => survivors.has(c));
   }
 
   private async collectMeals(zone: Zone): Promise<Candidate[]> {
@@ -491,6 +510,15 @@ export class CourseService {
             ? { ...c, score: c.score + PET_PRIORITY_BONUS }
             : c,
       );
+    }
+    // 가족 여행에는 모텔을 권하지 않는다(대안이 충분할 때만)
+    if (style === Style.FAMILY) {
+      const familyStays = items.filter(
+        (it) => !it.lclsSystm3?.startsWith('AC04') && !/모텔/.test(it.title),
+      );
+      if (familyStays.length >= 5) {
+        return this.toCandidates(familyStays, meta.keywords);
+      }
     }
     return this.toCandidates(items, meta.keywords);
   }

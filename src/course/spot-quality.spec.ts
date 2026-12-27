@@ -6,6 +6,7 @@ import {
   isCourseSpot,
   isMealPlace,
   matchesZoneMood,
+  spotBaseName,
 } from './spot-quality';
 
 const spot = (title: string, lclsSystm3 = ''): TourRawItem => ({
@@ -22,6 +23,7 @@ describe('코스 장소 품질 규칙', () => {
     ['주문진 관광안내센터', 'VE120300'],
     ['강릉경포카라반파크', 'AC050300'],
     ['강릉스쿼시장', 'LS011900'],
+    ['강문해변화장실', 'VE010100'],
   ])('%s 은(는) 코스에서 제외한다', (title, code) => {
     expect(isCourseSpot(spot(title, code))).toBe(false);
   });
@@ -33,6 +35,15 @@ describe('코스 장소 품질 규칙', () => {
     ['분류 없는 장소', ''],
   ])('%s 은(는) 코스에 넣을 수 있다', (title, code) => {
     expect(isCourseSpot(spot(title, code))).toBe(true);
+  });
+
+  it.each([
+    ['팔봉산(홍천)', '팔봉산관광지'],
+    ['정동진', '정동진해변'],
+    ['하조대', '하조대해수욕장'],
+    ['황장목 숲길', '황장목숲길'],
+  ])('%s 와(과) %s 는 대표 이름이 같다', (a, b) => {
+    expect(spotBaseName(a)).toBe(spotBaseName(b));
   });
 
   it('카페는 식사 장소로 쓰지 않는다', () => {
