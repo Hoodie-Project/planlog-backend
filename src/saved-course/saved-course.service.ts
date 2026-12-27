@@ -86,7 +86,7 @@ export class SavedCourseService {
     return status ? withStatus.filter((c) => c.status === status) : withStatus;
   }
 
-  /** "다가오는 여행" — 날짜를 정했고 아직 완료(리뷰) 안 한 것 중 가장 가까운 순 */
+  /** "다가오는 여행" — 오늘 이후로 날짜를 정했고 아직 완료(리뷰) 안 한 것 중 가장 가까운 순 */
   async findUpcoming(userId: string, limit = 1) {
     const [completedIds, stampedContentIds] = await Promise.all([
       this.getCompletedIds(userId),
@@ -96,7 +96,15 @@ export class SavedCourseService {
     today.setHours(0, 0, 0, 0);
 
     const courses = await this.prisma.savedCourse.findMany({
-      where: { userId, travelDate: { not: null } },
+      // travelDate 는 "YYYY-MM-DD" 를 UTC 자정으로 저장하므로 오늘 날짜도 같은 기준으로 비교
+      where: {
+        userId,
+        travelDate: {
+          gte: new Date(
+            Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()),
+          ),
+        },
+      },
       orderBy: { travelDate: 'asc' },
     });
 
@@ -105,7 +113,7 @@ export class SavedCourseService {
       .slice(0, limit)
       .map((c) => ({
         ...c,
-        status: SavedCourseStatus.IN_PROGRESS as const,
+        status: this.resolveStatus(c.startedAt, c.completedAt, false),
         stampProgress: this.computeStampProgress(c.payload, stampedContentIds),
         daysUntil: Math.round(
           (c.travelDate!.getTime() - today.getTime()) / 86_400_000,

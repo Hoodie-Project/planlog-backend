@@ -19,6 +19,10 @@ export class CourseReviewItemDto {
   })
   note: string;
   @ApiProperty({ enum: Mood, example: Mood.CALM }) mood: Mood;
+  @ApiProperty({
+    description: '심사·체험용 계정이 남긴 후기인지(화면에서 구분 표시용)',
+  })
+  isTrialAccount: boolean;
 }
 
 export class CourseReviewSummaryDto {

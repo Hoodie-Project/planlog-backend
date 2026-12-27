@@ -28,6 +28,7 @@ export class CourseReviewService {
       where: { contentId: { in: contentIds } },
       orderBy: { visitedAt: 'desc' },
       include: {
+        user: { select: { isGuest: true } },
         travelRecords: {
           where: { mood: { not: null } },
           select: { note: true, mood: true },
@@ -50,6 +51,7 @@ export class CourseReviewService {
         visitedAt: stamp.visitedAt,
         note: record.note,
         mood: record.mood as Mood,
+        isTrialAccount: stamp.user.isGuest,
       });
       moodCounts.set(record.mood, (moodCounts.get(record.mood) ?? 0) + 1);
     }
