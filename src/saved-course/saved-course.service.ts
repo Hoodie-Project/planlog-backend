@@ -10,9 +10,10 @@ import { ReplaceCourseItemDto } from './dto/replace-course-item.dto';
 import {
   CourseDayDto,
   CourseDto,
+  CourseItemDto,
   CourseItemType,
 } from '../course/dto/course.dto';
-import { Style, inferZone } from '../common/gangwon.constants';
+import { Style, Transport, inferZone } from '../common/gangwon.constants';
 import {
   LatLng,
   haversineMeters,
@@ -23,6 +24,8 @@ import {
 const SPOT_STAY_MIN = 90;
 const FAMILY_SPOT_STAY_MIN = 120;
 const MEAL_STAY_MIN = 60;
+const LUNCH_AFTER = 12 * 60;
+const DINNER_AFTER = 17 * 60 + 30;
 
 export interface StampProgress {
   /** 이 코스 스팟 중 이미 스탬프 찍은 개수 */
@@ -226,6 +229,9 @@ export class SavedCourseService {
     }
 
     this.recomputeDayTotals(day);
+    // 첫 장소나 숙소가 바뀌면 전날 숙소 → 첫 장소 이동도 달라진다
+    this.reflowFromPreviousDay(course, dto.day);
+    this.reflowFromPreviousDay(course, dto.day + 1);
     course.totalDistance = course.days.reduce((s, d) => s + d.distance, 0);
     course.totalTravelMinutes = course.days.reduce(
       (s, d) => s + d.travelMinutes,
@@ -350,20 +356,59 @@ export class SavedCourseService {
     }
 
     // 교체된 항목 이후 같은 날의 나머지 항목들을 새 위치 기준으로 연쇄 재계산
-    let cursor = newPos;
-    let clock =
-      this.parseClock(day.items[idx].arriveTime) + day.items[idx].stayMinutes;
-    for (let i = idx + 1; i < day.items.length; i++) {
-      const it = day.items[i];
+    this.reflow(
+      day,
+      idx + 1,
+      newPos,
+      this.parseClock(day.items[idx].arriveTime) + day.items[idx].stayMinutes,
+      course.transport,
+    );
+  }
+
+  /** fromIdx 부터 그날 끝까지 이동거리·시간·도착시각을 다시 계산 */
+  private reflow(
+    day: CourseDayDto,
+    fromIdx: number,
+    from: LatLng,
+    startClock: number,
+    transport: Transport,
+  ): void {
+    let cursor = from;
+    let clock = startClock;
+    for (const it of day.items.slice(fromIdx)) {
       const pos = toLatLng(it.mapX, it.mapY) ?? cursor;
       const dist = haversineMeters(cursor, pos);
-      const travel = travelMinutes(dist, course.transport);
+      const travel = travelMinutes(dist, transport);
+      const arrive = Math.max(clock + travel, this.mealNotBefore(it));
       it.distanceFromPrev = Math.round(dist);
       it.travelMinutesFromPrev = travel;
-      it.arriveTime = this.formatClock(clock + travel);
-      clock = clock + travel + it.stayMinutes;
+      it.arriveTime = this.formatClock(arrive);
+      clock = arrive + it.stayMinutes;
       cursor = pos;
     }
+  }
+
+  /** 앞 일정이 짧아져도 점심은 12:00, 저녁은 17:30 보다 당기지 않는다 */
+  private mealNotBefore(item: CourseItemDto): number {
+    if (item.type !== CourseItemType.MEAL) return 0;
+    const current = this.parseClock(item.arriveTime);
+    if (current >= DINNER_AFTER) return DINNER_AFTER;
+    return current >= LUNCH_AFTER ? LUNCH_AFTER : 0;
+  }
+
+  /** 하루의 첫 이동을 전날 마지막 장소(숙소)에서 출발하는 것으로 맞춘다. 출발 시각은 유지 */
+  private reflowFromPreviousDay(course: CourseDto, dayNumber: number): void {
+    const day = course.days.find((d) => d.day === dayNumber);
+    const prevLast = course.days
+      .find((d) => d.day === dayNumber - 1)
+      ?.items.at(-1);
+    const from = toLatLng(prevLast?.mapX, prevLast?.mapY);
+    if (!day?.items.length || !from) return;
+    const first = day.items[0];
+    const departure =
+      this.parseClock(first.arriveTime) - first.travelMinutesFromPrev;
+    this.reflow(day, 0, from, departure, course.transport);
+    this.recomputeDayTotals(day);
   }
 
   private defaultStayMinutes(type: CourseItemType, style: Style): number {

@@ -34,9 +34,19 @@ const SPEED_KMH: Record<Transport, number> = {
   [Transport.CAR]: 40, // 지방 도로 평균
 };
 
+/** 뚜벅이가 한 번에 걷는 거리의 상한(m, 약 45분) */
+export const WALK_LIMIT_METERS = 3000;
+
+/** 구간별 이동수단. 뚜벅이라도 걷기 먼 구간(출발지·숙소 이동 등)은 대중교통으로 본다 */
+export function legTransport(meters: number, transport: Transport): Transport {
+  return transport === Transport.WALK && meters > WALK_LIMIT_METERS
+    ? Transport.KTX
+    : transport;
+}
+
 /** 거리(m) → 이동 소요(분) */
 export function travelMinutes(meters: number, transport: Transport): number {
-  const kmh = SPEED_KMH[transport] ?? 4;
+  const kmh = SPEED_KMH[legTransport(meters, transport)] ?? 4;
   return Math.round((meters / 1000 / kmh) * 60);
 }
 

@@ -16,7 +16,9 @@ import {
 } from '../common/gangwon.constants';
 import {
   LatLng,
+  WALK_LIMIT_METERS,
   haversineMeters,
+  legTransport,
   toLatLng,
   travelMinutes,
 } from '../common/geo';
@@ -91,8 +93,6 @@ const START_ZONE_MAX_MINUTES = 120;
 /** 뚜벅이 코스: 관광지에서 이 거리(m) 안에 식당이 최소 몇 곳 있어야 하는지 */
 const WALKABLE_MEAL_METERS = 1500;
 const WALKABLE_MEAL_MIN = 2;
-/** 뚜벅이가 식당·숙소까지 걷는 거리의 상한(m, 약 45분). 넘으면 넣지 않는다 */
-const WALK_RELAX_METERS = 3000;
 
 /** 출발지가 존 밖일 때, 가장 가까운 관광지에서 이만큼(m) 더 들어간 곳까지 첫 지역으로 본다 */
 const ENTRY_RANGE_METERS = 12000;
@@ -180,8 +180,8 @@ export class CourseService {
       const nearestMeters = Math.min(
         ...spotPool.map((c) => haversineMeters(explicitStart, c.pos)),
       );
-      const firstLeg = this.legTransport(transport, nearestMeters, true);
-      const nearestMinutes = travelMinutes(nearestMeters, firstLeg);
+      const firstLeg = legTransport(nearestMeters, transport);
+      const nearestMinutes = travelMinutes(nearestMeters, transport);
       if (nearestMinutes > START_ZONE_MAX_MINUTES) {
         throw new BadRequestException(
           `선택하신 출발지가 '${ZONE_META[zone].label}'과 너무 멀리 떨어져 있어요` +
@@ -361,8 +361,7 @@ export class CourseService {
     const firstItem = days[0]?.items[0];
     if (
       firstItem &&
-      this.legTransport(transport, firstItem.distanceFromPrev, true) !==
-        transport
+      legTransport(firstItem.distanceFromPrev, transport) !== transport
     ) {
       reasons.push(
         `출발지에서 첫 장소까지는 멀어서 대중교통 약 ${firstItem.travelMinutesFromPrev}분으로 계산했어요.`,
@@ -844,9 +843,9 @@ export class CourseService {
   /** 반경을 벗어나도 억지로 넣기보다 생략하는 게 나은 지점 — maxLeg 의 몇 배까지 봐줄지 */
   private static readonly NEAR_RANDOM_RELAX_FACTOR = 3;
 
-  /** 반경 안에 후보가 없을 때 넓혀 찾는 거리. 걷는 코스는 WALK_RELAX_METERS 를 넘기지 않는다 */
+  /** 반경 안에 후보가 없을 때 넓혀 찾는 거리. 걷는 코스는 WALK_LIMIT_METERS 를 넘기지 않는다 */
   private relaxedMeters(maxLeg: number): number {
-    if (maxLeg < WALK_RELAX_METERS) return WALK_RELAX_METERS;
+    if (maxLeg < WALK_LIMIT_METERS) return WALK_LIMIT_METERS;
     return maxLeg * CourseService.NEAR_RANDOM_RELAX_FACTOR;
   }
 
@@ -991,10 +990,7 @@ export class CourseService {
       stayMin: number,
     ): void => {
       const dist = haversineMeters(prevPos, c.pos);
-      const travel = travelMinutes(
-        dist,
-        this.legTransport(transport, dist, items.length === 0),
-      );
+      const travel = travelMinutes(dist, transport);
       clock += travel;
       items.push({
         order: items.length + 1,
@@ -1055,28 +1051,20 @@ export class CourseService {
     if (stayPool) {
       // 반려동물 스타일이면 동반 가능이 확인된 숙소를 먼저 찾고, 근처에 없으면 전체에서 고른다
       const confirmed = stayPool.filter((c) => c.score >= PET_PRIORITY_BONUS);
+      // 뚜벅이는 걸어갈 숙소가 없으면 대중교통으로 갈 만한 거리까지 넓혀 찾는다
+      const pickStay = (pool: Candidate[], meters: number) =>
+        this.pickNearRandom(pool, prevPos, used, rng, meters);
       const stay =
-        this.pickNearRandom(confirmed, prevPos, used, rng, maxLeg) ??
-        this.pickNearRandom(stayPool, prevPos, used, rng, maxLeg);
+        pickStay(confirmed, maxLeg) ??
+        pickStay(confirmed, ENTRY_RANGE_METERS) ??
+        pickStay(stayPool, maxLeg) ??
+        pickStay(stayPool, ENTRY_RANGE_METERS);
       if (stay) {
         push(stay, CourseItemType.STAY, 0);
         used.add(stay.raw.contentid);
       }
     }
     return items;
-  }
-
-  /** 구간별 이동수단. 뚜벅이라도 출발지에서 첫 장소까지 걷기 먼 거리면 대중교통으로 본다 */
-  private legTransport(
-    transport: Transport,
-    meters: number,
-    isFirstLeg: boolean,
-  ): Transport {
-    return transport === Transport.WALK &&
-      isFirstLeg &&
-      meters > WALK_RELAX_METERS
-      ? Transport.KTX
-      : transport;
   }
 
   private fmt(minutes: number): string {
