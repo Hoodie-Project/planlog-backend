@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { fillLegacyCodes, toLdongParams } from './area-code';
 import { TourApiList, TourApiResponse } from './tour-api.types';
 
 type QueryValue = string | number | undefined | null;
@@ -56,9 +57,13 @@ export class TourApiService {
     operation: string,
     params: Record<string, QueryValue> = {},
   ): Promise<TourApiList<T>> {
-    const body = await this.request<T>(service, operation, params);
+    const body = await this.request<T>(
+      service,
+      operation,
+      toLdongParams(operation, params),
+    );
     return {
-      items: this.normalizeItems<T>(body),
+      items: this.normalizeItems<T>(body).map(fillLegacyCodes),
       pageNo: Number(body.response.body.pageNo ?? 1),
       numOfRows: Number(body.response.body.numOfRows ?? 0),
       totalCount: Number(body.response.body.totalCount ?? 0),

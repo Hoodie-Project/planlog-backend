@@ -65,6 +65,9 @@ const AMENITY_LABELS: Record<string, string> = {
   sports: '스포츠시설',
 };
 
+/** 존 단위 조회 시 시군구별로 받아올 숙소 수 */
+const ZONE_STAY_ROWS = 300;
+
 @Injectable()
 export class AccommodationService {
   constructor(private readonly tourApi: TourApiService) {}
@@ -76,8 +79,12 @@ export class AccommodationService {
 
     const [results, anchors] = await Promise.all([
       Promise.all(
+        // 목록이 가나다순이라 먼저 잘라내면 관광지와 가까운 숙소가 빠진다.
+        // 존 조회는 전체를 받아 거리순 정렬·유형 필터 후 페이징한다.
         sigunguCodes.map((code) =>
-          this.searchStay(code, query.numOfRows, query.pageNo),
+          query.zone
+            ? this.searchStay(code, ZONE_STAY_ROWS, 1)
+            : this.searchStay(code, query.numOfRows, query.pageNo),
         ),
       ),
       query.zone
@@ -98,7 +105,12 @@ export class AccommodationService {
     if (query.type) {
       stays = stays.filter((s) => s.stayType === query.type);
     }
-    return this.excludeIds(stays, query.excludeContentIds);
+    stays = this.excludeIds(stays, query.excludeContentIds);
+    if (!query.zone) return stays;
+
+    const size = (query.numOfRows ?? 20) * sigunguCodes.length;
+    const start = ((query.pageNo ?? 1) - 1) * size;
+    return stays.slice(start, start + size);
   }
 
   /**

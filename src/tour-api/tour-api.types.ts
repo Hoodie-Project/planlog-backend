@@ -34,6 +34,12 @@ export interface TourRawItem {
   addr2?: string;
   areacode?: string;
   sigungucode?: string;
+  // 법정동 코드·신규 분류체계(기존 areacode/cat 을 대체)
+  lDongRegnCd?: string;
+  lDongSignguCd?: string;
+  lclsSystm1?: string;
+  lclsSystm2?: string;
+  lclsSystm3?: string;
   cat1?: string;
   cat2?: string;
   cat3?: string;

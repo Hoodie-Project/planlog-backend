@@ -12,12 +12,22 @@ import { FestivalDto } from './dto/festival.dto';
 
 const KOR_SERVICE = 'KorService2';
 
+/** 최근 1년 강원 축제를 한 번에 받을 건수 */
+const FESTIVAL_ROWS = 300;
+
 @Injectable()
 export class FestivalService {
   constructor(private readonly tourApi: TourApiService) {}
 
   /** 주말 HOT 축제 — searchFestival2 + 이번 주 금토일 오버랩 필터 */
   async findFestivals(query: FestivalQueryDto): Promise<FestivalDto[]> {
+    const festivals = await this.selectFestivals(query);
+    return festivals.slice(0, query.numOfRows ?? 20);
+  }
+
+  private async selectFestivals(
+    query: FestivalQueryDto,
+  ): Promise<FestivalDto[]> {
     const weekendOnly = query.weekendOnly !== 'false'; // 기본 true
     const { friday, sunday } = this.thisWeekendRange();
 
@@ -29,7 +39,8 @@ export class FestivalService {
       {
         areaCode: GANGWON_AREA_CODE,
         eventStartDate: this.toYmd(this.daysAgo(365)),
-        numOfRows: query.numOfRows,
+        // 목록이 제목순이라 여기서 자르면 다가오는 축제가 빠진다. 정렬 후 자른다.
+        numOfRows: FESTIVAL_ROWS,
         arrange: 'A',
       },
     );
@@ -75,16 +86,25 @@ export class FestivalService {
       return this.sortByRecency(festivals);
     }
 
-    // 주말 개최 축제를 상단으로, 그 안에서는 최신순으로 정렬
-    return festivals.sort((a, b) => {
-      const weekendDiff = Number(b.isThisWeekend) - Number(a.isThisWeekend);
-      return weekendDiff !== 0 ? weekendDiff : this.compareRecency(a, b);
-    });
+    // 주말 개최 축제를 상단으로, 그다음 예정 축제, 지난 축제 순
+    const sorted = this.sortByRecency(festivals);
+    return [
+      ...sorted.filter((f) => f.isThisWeekend),
+      ...sorted.filter((f) => !f.isThisWeekend),
+    ];
   }
 
-  /** 시작일 기준 최신순(가까운 과거/미래 우선) 정렬 */
+  /** 진행 중·예정 축제를 빠른 날짜순으로 먼저, 지난 축제는 최신순으로 뒤에 */
   private sortByRecency(festivals: FestivalDto[]): FestivalDto[] {
-    return [...festivals].sort((a, b) => this.compareRecency(a, b));
+    const today = this.toYmd(new Date());
+    const isOpen = (f: FestivalDto) =>
+      (f.eventEndDate || f.eventStartDate || '') >= today;
+    return [
+      ...festivals.filter(isOpen).sort((a, b) => this.compareRecency(b, a)),
+      ...festivals
+        .filter((f) => !isOpen(f))
+        .sort((a, b) => this.compareRecency(a, b)),
+    ];
   }
 
   private compareRecency(a: FestivalDto, b: FestivalDto): number {

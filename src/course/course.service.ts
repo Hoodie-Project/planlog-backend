@@ -33,6 +33,12 @@ import {
 import { CongestionService } from '../congestion/congestion.service';
 import { RelatedService, normalizeSpotName } from '../related/related.service';
 import { PetService } from '../pet/pet.service';
+import {
+  buildPopularity,
+  isCourseSpot,
+  isMealPlace,
+  matchesZoneMood,
+} from './spot-quality';
 
 const KOR_SERVICE = 'KorService2';
 
@@ -49,7 +55,9 @@ const SPOT_STAY_MIN = 90; // 관광지 체류
 const FAMILY_SPOT_STAY_MIN = 120; // 가족과 함께: 체류시간을 넉넉하게
 const MEAL_STAY_MIN = 60; // 점심/저녁 체류
 const DAY_START = 10 * 60; // 기본 시작 시각 10:00 (분)
-const LUNCH_AFTER = 13 * 60; // 13:00 넘으면 점심 삽입
+const LUNCH_AFTER = 12 * 60; // 12:00 넘으면 점심 삽입
+const LUNCH_UNTIL = 15 * 60; // 15:00 넘으면 점심은 생략
+const DINNER_AFTER = 17 * 60 + 30; // 저녁은 17:30 이후
 const FAMILY_LEG_RATIO = 0.6; // 가족과 함께: 한 구간 최대 이동거리 축소 비율
 /** 관광지 풀 다양성 — 관광지뿐 아니라 문화시설·레포츠도 섞어 매번 비슷한 장소만 나오지 않게 함 */
 const SPOT_CONTENT_TYPES = [
@@ -63,6 +71,11 @@ const CALM_POPULARITY_PENALTY = -10;
 const DEFAULT_POPULARITY_BONUS = 10;
 /** PET 스타일: 반려동물 동반 가능 장소를 일반 장소보다 항상 먼저 고르게 하는 가중치 */
 const PET_PRIORITY_BONUS = 50;
+/** 감성존 분위기와 분류가 일치하는 장소 가산 */
+const ZONE_MOOD_BONUS = 5;
+/** 시군구·타입별 후보 조회 건수(목록이 가나다순이라 작게 자르면 뒤쪽 명소가 빠진다) */
+const COLLECT_ROWS = 1000;
+const STAY_ROWS = 300;
 /**
  * 출발지(역/터미널)에서 선택한 감성존까지 이동수단 기준 이동시간이 이보다 길면
  * 코스 생성을 거부한다. km 같은 고정 거리로 자르면 뚜벅이/렌터카처럼 속도 차가
@@ -101,8 +114,8 @@ export class CourseService {
     const explicitStart = toLatLng(dto.startMapX, dto.startMapY);
 
     const [defaultSpots, restaurantPool, stayPool] = await Promise.all([
-      this.collect(zone, SPOT_CONTENT_TYPES),
-      this.collect(zone, [ContentType.RESTAURANT]),
+      this.collectSpots(zone),
+      this.collectMeals(zone),
       this.collectStays(zone, style),
     ]);
 
@@ -110,7 +123,7 @@ export class CourseService {
     let spotPool = defaultSpots;
     if (style === Style.PET) {
       const petRaw = await this.pet.getPetSpotRawItems(zone);
-      const petCands = this.toCandidates(petRaw, ZONE_META[zone].keywords);
+      const petCands = this.toSpotCandidates(petRaw, zone);
       if (petCands.length >= 3) {
         // ⚠️ 예전엔 여기서 spotPool 을 petCands 로 완전히 교체했는데, 존에 반려동물
         // 동반 가능 장소가 3~10곳 정도로 적으면(흔함) 1박2일처럼 하루 이상 필요한
@@ -164,9 +177,9 @@ export class CourseService {
         style === Style.CALM
           ? CALM_POPULARITY_PENALTY
           : DEFAULT_POPULARITY_BONUS;
+      const popularityOf = buildPopularity(relatedMap, normalizeSpotName);
       for (const c of spotPool) {
-        if (relatedMap.has(normalizeSpotName(c.raw.title)))
-          c.score += popularityDelta;
+        c.score += popularityDelta * popularityOf(c.raw.title);
       }
     }
     const legs: RelatedLegDto[] = [];
@@ -398,11 +411,35 @@ export class CourseService {
     return String(js === 0 ? 7 : js);
   }
 
-  /** 감성존 시군구들에서 지정한 타입(들)의 후보를 모아 좌표/점수 부여 */
-  private async collect(
+  private async collectSpots(zone: Zone): Promise<Candidate[]> {
+    return this.toSpotCandidates(
+      await this.collectRaw(zone, SPOT_CONTENT_TYPES),
+      zone,
+    );
+  }
+
+  /** 방문지 후보: 여행지로 어색한 시설을 빼고, 감성존 분위기에 맞는 분류를 가산 */
+  private toSpotCandidates(items: TourRawItem[], zone: Zone): Candidate[] {
+    const cands = this.toCandidates(
+      items.filter(isCourseSpot),
+      ZONE_META[zone].keywords,
+    );
+    for (const c of cands) {
+      if (matchesZoneMood(c.raw, zone)) c.score += ZONE_MOOD_BONUS;
+    }
+    return cands;
+  }
+
+  private async collectMeals(zone: Zone): Promise<Candidate[]> {
+    const raw = await this.collectRaw(zone, [ContentType.RESTAURANT]);
+    return this.toCandidates(raw.filter(isMealPlace), ZONE_META[zone].keywords);
+  }
+
+  /** 감성존 시군구들에서 지정한 타입(들)의 원본 목록을 모은다 */
+  private async collectRaw(
     zone: Zone,
     contentTypeIds: ContentType[],
-  ): Promise<Candidate[]> {
+  ): Promise<TourRawItem[]> {
     const meta = ZONE_META[zone];
     const results = await Promise.all(
       meta.sigunguCodes.flatMap((code) =>
@@ -411,16 +448,13 @@ export class CourseService {
             areaCode: GANGWON_AREA_CODE,
             sigunguCode: code,
             contentTypeId,
-            numOfRows: 100,
+            numOfRows: COLLECT_ROWS,
             arrange: 'O',
           }),
         ),
       ),
     );
-    return this.toCandidates(
-      results.flatMap((r) => r.items),
-      meta.keywords,
-    );
+    return results.flatMap((r) => r.items);
   }
 
   private async collectStays(zone: Zone, style: Style): Promise<Candidate[]> {
@@ -430,7 +464,7 @@ export class CourseService {
         this.tourApi.getList<TourRawItem>(KOR_SERVICE, 'searchStay2', {
           areaCode: GANGWON_AREA_CODE,
           sigunguCode: code,
-          numOfRows: 20,
+          numOfRows: STAY_ROWS,
           arrange: 'O',
         }),
       ),
@@ -455,13 +489,16 @@ export class CourseService {
     const seen = new Set<string>();
     const out: Candidate[] = [];
     for (const raw of items) {
-      if (seen.has(raw.contentid)) continue;
+      // 같은 장소가 띄어쓰기만 다르게 중복 등록된 경우도 하나로 본다
+      const name = normalizeSpotName(raw.title);
+      if (seen.has(raw.contentid) || (name && seen.has(name))) continue;
       const pos = toLatLng(raw.mapx, raw.mapy);
       if (!pos) continue;
       seen.add(raw.contentid);
+      seen.add(name);
       let score = 0;
       if (keywords.some((kw) => raw.title?.includes(kw))) score += 2;
-      if (raw.firstimage) score += 1; // 이미지 있는 곳 우선(감성 콘텐츠)
+      if (raw.firstimage) score += 3; // 이미지 있는 곳 우선(감성 콘텐츠)
       out.push({ raw, pos, score });
     }
     return out;
@@ -485,6 +522,11 @@ export class CourseService {
       }
     })();
     return style === Style.FAMILY ? Math.round(base * FAMILY_LEG_RATIO) : base;
+  }
+
+  /** 점수 1점을 거리 몇 m 만큼의 이점으로 볼지 — 이동 반경이 넓을수록 크게 */
+  private scoreMeters(maxLeg: number): number {
+    return Math.min(700, Math.max(150, maxLeg * 0.05));
   }
 
   /** "HH:mm" → 자정 기준 분. 형식이 아니면 null(호출부에서 기본값 10:00 사용) */
@@ -543,12 +585,13 @@ export class CourseService {
   ): Candidate[] {
     const pool = [...candidates];
     const route: Candidate[] = [];
+    const scoreMeters = this.scoreMeters(maxLeg);
     let cursor = start;
     while (route.length < n && pool.length > 0) {
       const scored = pool.map((c, i) => ({
         item: c,
         poolIdx: i,
-        adj: haversineMeters(cursor, c.pos) - c.score * 300,
+        adj: haversineMeters(cursor, c.pos) - c.score * scoreMeters,
       }));
       const inRange = (
         route.length === 0
@@ -586,7 +629,7 @@ export class CourseService {
   ): Candidate[] {
     const pool = [...candidates];
     const route: Candidate[] = [];
-    const usedIds = new Set<string>();
+    const scoreMeters = this.scoreMeters(maxLeg);
     let cursor = start;
     let prevName: string | null = null;
 
@@ -607,7 +650,7 @@ export class CourseService {
           const c = this.matchInPool(nameIndex, rn);
           if (
             c &&
-            !usedIds.has(c.raw.contentid) &&
+            pool.includes(c) && // 이미 쓴 장소(이전 일차 포함) 제외
             haversineMeters(cursor, c.pos) <= maxLeg
           ) {
             availableNames.push(c.raw.title);
@@ -637,8 +680,8 @@ export class CourseService {
         ).sort(
           (a, b) =>
             haversineMeters(cursor, a.pos) -
-            a.score * 300 -
-            (haversineMeters(cursor, b.pos) - b.score * 300),
+            a.score * scoreMeters -
+            (haversineMeters(cursor, b.pos) - b.score * scoreMeters),
         );
         if (inRange.length === 0) break;
         const top = inRange
@@ -648,7 +691,6 @@ export class CourseService {
       }
 
       route.push(pick);
-      usedIds.add(pick.raw.contentid);
       removeFromPool(pick);
       cursor = pick.pos;
       prevName = pick.raw.title;
@@ -693,7 +735,12 @@ export class CourseService {
     const avail = candidates
       .filter((c) => !used.has(c.raw.contentid))
       .map((c) => ({ item: c, d: haversineMeters(from, c.pos) }))
-      .sort((a, b) => a.d - b.d);
+      .sort(
+        (a, b) =>
+          a.d +
+          this.noImagePenalty(a.item, maxLeg) -
+          (b.d + this.noImagePenalty(b.item, maxLeg)),
+      );
     if (avail.length === 0) return null;
 
     let pool = avail;
@@ -737,8 +784,12 @@ export class CourseService {
       }));
     if (avail.length === 0) return null;
 
+    // 식사 하나 때문에 멀리 되돌아가는 동선을 막는다
+    const maxDetour = haversineMeters(from, to) + Math.max(1500, maxLeg * 0.3);
     const within = (limit: number) =>
-      avail.filter((x) => x.d1 <= limit && x.d2 <= limit);
+      avail.filter(
+        (x) => x.d1 <= limit && x.d2 <= limit && x.d1 + x.d2 <= maxDetour,
+      );
 
     const strict = within(maxLeg);
     const relaxed =
@@ -747,11 +798,22 @@ export class CourseService {
         : within(maxLeg * CourseService.NEAR_RANDOM_RELAX_FACTOR);
     if (relaxed.length === 0) return null;
 
-    const sorted = [...relaxed].sort((a, b) => a.d1 + a.d2 - (b.d1 + b.d2));
+    const sorted = [...relaxed].sort(
+      (a, b) =>
+        a.d1 +
+        a.d2 +
+        this.noImagePenalty(a.item, maxLeg) -
+        (b.d1 + b.d2 + this.noImagePenalty(b.item, maxLeg)),
+    );
     const top = sorted
       .slice(0, Math.min(5, sorted.length))
       .map((x, idx) => ({ item: x.item, weight: 5 - idx }));
     return this.weightedPick(top, rng).item;
+  }
+
+  /** 비슷한 거리라면 사진이 있는 곳을 먼저 고르도록 하는 거리 보정(m) */
+  private noImagePenalty(c: Candidate, maxLeg = 0): number {
+    return c.raw.firstimage ? 0 : Math.min(2000, maxLeg * 0.2);
   }
 
   /** weight 비례 랜덤 선택 */
@@ -792,7 +854,8 @@ export class CourseService {
     const items: CourseItemDto[] = [];
     let clock = dayStart;
     let prevPos = start;
-    let mealInserted = false;
+    let lunchDone = false;
+    let dinnerDone = false;
 
     const push = (
       c: Candidate,
@@ -822,41 +885,42 @@ export class CourseService {
       prevPos = c.pos;
     };
 
+    const pushMeal = (meal: Candidate | null, notBefore: number): boolean => {
+      if (!meal) return false;
+      const travel = travelMinutes(
+        haversineMeters(prevPos, meal.pos),
+        transport,
+      );
+      // 식사 시간대보다 이르게 도착하면 그 사이는 여유 시간으로 둔다
+      clock = Math.max(clock, notBefore - travel);
+      push(meal, CourseItemType.MEAL, MEAL_STAY_MIN);
+      used.add(meal.raw.contentid);
+      return true;
+    };
+    // 동선 중간에 끼워 넣는 식사는 "직전 지점"뿐 아니라 "바로 다음 관광지"까지도
+    // maxLeg 이내여야 함 — 안 그러면 식사 다음 구간에서 다시 멀리 튈 수 있음
+    const pickMealBefore = (next: Candidate): Candidate | null =>
+      this.pickNearRandomOnPath(
+        restaurantPool,
+        prevPos,
+        next.pos,
+        used,
+        rng,
+        maxLeg,
+      );
     const pickMeal = (): Candidate | null =>
       this.pickNearRandom(restaurantPool, prevPos, used, rng, maxLeg);
 
     for (const spot of spots) {
-      if (!mealInserted && clock >= LUNCH_AFTER) {
-        // 동선 중간에 끼워 넣는 점심은 "직전 지점"뿐 아니라 "바로 다음 관광지"까지도
-        // maxLeg 이내여야 함 — 안 그러면 점심 다음 구간에서 다시 멀리 튈 수 있음
-        const meal = this.pickNearRandomOnPath(
-          restaurantPool,
-          prevPos,
-          spot.pos,
-          used,
-          rng,
-          maxLeg,
-        );
-        if (meal) {
-          push(meal, CourseItemType.MEAL, MEAL_STAY_MIN);
-          used.add(meal.raw.contentid);
-          mealInserted = true;
-        }
+      if (!lunchDone && clock >= LUNCH_AFTER && clock < LUNCH_UNTIL) {
+        lunchDone = pushMeal(pickMealBefore(spot), LUNCH_AFTER);
+      } else if (!dinnerDone && clock >= DINNER_AFTER) {
+        dinnerDone = pushMeal(pickMealBefore(spot), DINNER_AFTER);
       }
       push(spot, CourseItemType.SPOT, spotStayMin);
     }
-    if (!mealInserted) {
-      const meal = pickMeal();
-      if (meal) {
-        push(meal, CourseItemType.MEAL, MEAL_STAY_MIN);
-        used.add(meal.raw.contentid);
-      }
-    }
-    const dinner = pickMeal();
-    if (dinner) {
-      push(dinner, CourseItemType.MEAL, MEAL_STAY_MIN);
-      used.add(dinner.raw.contentid);
-    }
+    if (!lunchDone && clock < LUNCH_UNTIL) pushMeal(pickMeal(), LUNCH_AFTER);
+    if (!dinnerDone) pushMeal(pickMeal(), DINNER_AFTER);
     if (stayPool) {
       const stay = this.pickNearRandom(stayPool, prevPos, used, rng, maxLeg);
       if (stay) {
