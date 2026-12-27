@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { firstLegReason } from './first-leg-reason';
 import { TourApiService } from '../tour-api/tour-api.service';
 import { TourRawItem } from '../tour-api/tour-api.types';
 import {
@@ -317,6 +318,8 @@ export class CourseService {
       summary: `${ZONE_META[zone].label} ${this.transportLabel(transport)} ${this.nightsLabel(actualNights)} 코스`,
       totalDistance,
       totalTravelMinutes,
+      startMapX: explicitStart ? dto.startMapX : undefined,
+      startMapY: explicitStart ? dto.startMapY : undefined,
       days,
       congestion,
       relatedDebug,
@@ -367,15 +370,8 @@ export class CourseService {
       reasons.push('도착 시간이 늦은 첫날은 무리하지 않게 가볍게 짰어요.');
     }
 
-    const firstItem = days[0]?.items[0];
-    if (
-      firstItem &&
-      legTransport(firstItem.distanceFromPrev, transport) !== transport
-    ) {
-      reasons.push(
-        `출발지에서 첫 장소까지는 멀어서 대중교통 약 ${firstItem.travelMinutesFromPrev}분으로 계산했어요.`,
-      );
-    }
+    const farStart = firstLegReason(days[0]?.items[0], transport);
+    if (farStart) reasons.push(farStart);
 
     if (matchedLegs > 0) {
       reasons.push(

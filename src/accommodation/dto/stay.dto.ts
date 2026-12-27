@@ -16,5 +16,5 @@ export class StayDto extends PlaceDto {
     description:
       '반려동물 동반 가능 여부. 공사 데이터로 확인된 경우에만 true/false, 정보가 없으면 생략',
   })
-  petAllowed?: boolean;
+  declare petAllowed?: boolean;
 }

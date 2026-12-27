@@ -4,14 +4,30 @@ import { TourRawItem } from '../tour-api/tour-api.types';
 import {
   ContentType,
   GANGWON_AREA_CODE,
+  Style,
   ZONE_META,
 } from '../common/gangwon.constants';
 import { PlaceDto, toPlaceDto } from '../common/dto/place.dto';
-import { LocationSpotQueryDto, ZoneSpotQueryDto } from './dto/spot-query.dto';
+import {
+  LocationSpotQueryDto,
+  ReplacementQueryDto,
+  ZoneSpotQueryDto,
+} from './dto/spot-query.dto';
 import { SpotIntroDto } from './dto/spot-intro.dto';
+import {
+  isCourseSpot,
+  isMealPlace,
+  spotBaseName,
+} from '../course/spot-quality';
 import { PrismaService } from '../prisma/prisma.service';
 
 const KOR_SERVICE = 'KorService2';
+const PET_SERVICE = 'KorPetTourService2';
+const REPLACEMENT_TYPES = {
+  SPOT: [ContentType.TOURIST_SPOT, ContentType.CULTURE, ContentType.LEPORTS],
+  MEAL: [ContentType.RESTAURANT],
+};
+const REPLACEMENT_LIMIT = 12;
 
 /** detailIntro2 raw 응답(관광 계열) — 필드는 존재할 때만 값이 들어옴 */
 interface SpotIntroRawItem {
@@ -71,6 +87,76 @@ export class SpotService {
       },
     );
     return this.excludeIds(items.map(toPlaceDto), query.excludeContentIds);
+  }
+
+  /** 코스의 한 장소를 대신할 주변 후보. 코스 생성과 같은 품질 기준을 쓴다 */
+  async findReplacements(query: ReplacementQueryDto): Promise<PlaceDto[]> {
+    const { zone, type = 'SPOT', style } = query;
+    const [general, pet] = await Promise.all([
+      this.nearby(KOR_SERVICE, query, REPLACEMENT_TYPES[type]),
+      style === Style.PET
+        ? this.nearby(PET_SERVICE, query, REPLACEMENT_TYPES[type]).catch(
+            () => [],
+          )
+        : Promise.resolve<TourRawItem[]>([]),
+    ]);
+    const petIds = new Set(pet.map((it) => it.contentid));
+    const items = this.dedupe([...pet, ...general]);
+
+    const excluded = new Set((query.excludeContentIds ?? '').split(','));
+    // 이미 코스에 있는 곳은 이름만 다른 같은 장소("정동진"·"정동진해변")까지 뺀다
+    const names = new Set(
+      items
+        .filter((it) => excluded.has(it.contentid))
+        .map((it) => spotBaseName(it.title)),
+    );
+    const suitable = type === 'MEAL' ? isMealPlace : isCourseSpot;
+    const codes = ZONE_META[zone].sigunguCodes;
+
+    return items
+      .filter(
+        (it) =>
+          !excluded.has(it.contentid) &&
+          codes.includes(it.sigungucode ?? '') &&
+          suitable(it),
+      )
+      .sort(
+        (a, b) =>
+          Number(petIds.has(b.contentid)) - Number(petIds.has(a.contentid)) ||
+          Number(a.dist) - Number(b.dist),
+      )
+      .filter((it) => {
+        const name = spotBaseName(it.title);
+        if (names.has(name)) return false;
+        names.add(name);
+        return true;
+      })
+      .slice(0, REPLACEMENT_LIMIT)
+      .map((it) => ({
+        ...toPlaceDto(it),
+        zone,
+        ...(petIds.has(it.contentid) ? { petAllowed: true } : {}),
+      }));
+  }
+
+  private async nearby(
+    service: string,
+    { mapX, mapY, radius }: ReplacementQueryDto,
+    contentTypeIds: ContentType[],
+  ): Promise<TourRawItem[]> {
+    const results = await Promise.all(
+      contentTypeIds.map((contentTypeId) =>
+        this.tourApi.getList<TourRawItem>(service, 'locationBasedList2', {
+          mapX,
+          mapY,
+          radius,
+          contentTypeId,
+          numOfRows: 50,
+          arrange: 'E',
+        }),
+      ),
+    );
+    return results.flatMap((r) => r.items);
   }
 
   /**

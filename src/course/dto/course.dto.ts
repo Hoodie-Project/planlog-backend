@@ -155,6 +155,15 @@ export class CourseDto {
   @ApiProperty({ description: '전체 이동 시간(분)', example: 95 })
   totalTravelMinutes: number;
 
+  @ApiPropertyOptional({
+    description:
+      '출발지 경도(X). 첫 장소를 교체할 때 이동거리를 다시 계산하는 데 쓴다',
+  })
+  startMapX?: string;
+
+  @ApiPropertyOptional({ description: '출발지 위도(Y)' })
+  startMapY?: string;
+
   @ApiProperty({
     type: [CourseDayDto],
     description: '일자별 동선 (당일치기는 1개)',

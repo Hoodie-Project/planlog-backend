@@ -1,7 +1,8 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsEnum,
+  IsIn,
   IsInt,
   IsNumberString,
   IsOptional,
@@ -9,7 +10,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { ContentType, Zone } from '../../common/gangwon.constants';
+import { ContentType, Style, Zone } from '../../common/gangwon.constants';
 
 export class ZoneSpotQueryDto {
   @ApiPropertyOptional({
@@ -101,6 +102,57 @@ export class LocationSpotQueryDto {
     description:
       '결과에서 제외할 contentId 목록(쉼표 구분). 코스에 이미 들어있는 장소를 교체 후보에서 빼고 싶을 때 사용(지금 교체하려는 장소 자신도 포함해서 보내면 됨)',
     example: '1234567,7654321',
+  })
+  @IsOptional()
+  @IsString()
+  excludeContentIds?: string;
+}
+
+export class ReplacementQueryDto {
+  @ApiProperty({ description: '바꾸려는 장소의 경도(X)', example: '128.8784' })
+  @IsNumberString()
+  mapX: string;
+
+  @ApiProperty({ description: '바꾸려는 장소의 위도(Y)', example: '37.7519' })
+  @IsNumberString()
+  mapY: string;
+
+  @ApiProperty({ enum: Zone, description: '코스의 감성존' })
+  @IsEnum(Zone)
+  zone: Zone;
+
+  @ApiPropertyOptional({
+    enum: ['SPOT', 'MEAL'],
+    default: 'SPOT',
+    description: '관광지(SPOT) 또는 식당(MEAL)',
+  })
+  @IsOptional()
+  @IsIn(['SPOT', 'MEAL'])
+  type?: 'SPOT' | 'MEAL' = 'SPOT';
+
+  @ApiPropertyOptional({
+    enum: Style,
+    description: 'PET 이면 반려동물 동반이 확인된 곳을 먼저 보여준다',
+  })
+  @IsOptional()
+  @IsEnum(Style)
+  style?: Style;
+
+  @ApiPropertyOptional({
+    description: '반경(m)',
+    default: 5000,
+    minimum: 500,
+    maximum: 20000,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(500)
+  @Max(20000)
+  radius?: number = 5000;
+
+  @ApiPropertyOptional({
+    description: '이미 코스에 있는 contentId 목록(쉼표 구분)',
   })
   @IsOptional()
   @IsString()

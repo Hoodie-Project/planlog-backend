@@ -50,6 +50,11 @@ export class PlaceDto {
     example: '1532',
   })
   dist?: string;
+
+  @ApiPropertyOptional({
+    description: '반려동물 동반이 확인된 장소(교체 후보 조회에서만 제공)',
+  })
+  petAllowed?: boolean;
 }
 
 /** TourAPI 원본 아이템 → PlaceDto 정규화 */

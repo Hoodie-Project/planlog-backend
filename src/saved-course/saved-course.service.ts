@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { refreshFirstLegReason } from '../course/first-leg-reason';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client.js';
 import { CreateSavedCourseDto } from './dto/create-saved-course.dto';
@@ -232,6 +233,12 @@ export class SavedCourseService {
     // 첫 장소나 숙소가 바뀌면 전날 숙소 → 첫 장소 이동도 달라진다
     this.reflowFromPreviousDay(course, dto.day);
     this.reflowFromPreviousDay(course, dto.day + 1);
+    course.reasons =
+      refreshFirstLegReason(
+        course.reasons,
+        course.days[0]?.items[0],
+        course.transport,
+      ) ?? course.reasons;
     course.totalDistance = course.days.reduce((s, d) => s + d.distance, 0);
     course.totalTravelMinutes = course.days.reduce(
       (s, d) => s + d.travelMinutes,
@@ -316,9 +323,14 @@ export class SavedCourseService {
     const stayMinutes = this.defaultStayMinutes(target.type, course.style);
 
     if (idx === 0) {
-      // 앵커 좌표가 없어 첫 항목은 새 출발점으로 재정의(이동거리 0, 시작 시각은 유지)
-      const dayStartClock =
+      // 1일차는 저장된 출발지에서 다시 계산한다(출발 시각은 유지). 출발지를 모르면 이동거리 0.
+      // 2일차부터는 reflowFromPreviousDay 가 전날 숙소 기준으로 다시 맞춘다.
+      const departure =
         this.parseClock(target.arriveTime) - target.travelMinutesFromPrev;
+      const start =
+        day.day === 1 ? toLatLng(course.startMapX, course.startMapY) : null;
+      const dist = start ? haversineMeters(start, newPos) : 0;
+      const travel = start ? travelMinutes(dist, course.transport) : 0;
       day.items[idx] = {
         ...target,
         contentId: dto.contentId,
@@ -328,9 +340,12 @@ export class SavedCourseService {
         address: dto.address,
         image: dto.image,
         zone: dto.zone ?? inferZone(dto.title),
-        distanceFromPrev: 0,
-        travelMinutesFromPrev: 0,
-        arriveTime: this.formatClock(dayStartClock),
+        distanceFromPrev: Math.round(dist),
+        travelMinutesFromPrev: travel,
+        // 식당으로 시작하는 날은 점심·저녁 시간보다 당기지 않는다
+        arriveTime: this.formatClock(
+          Math.max(departure + travel, this.mealNotBefore(target)),
+        ),
         stayMinutes,
       };
     } else {
@@ -350,7 +365,9 @@ export class SavedCourseService {
         zone: dto.zone ?? inferZone(dto.title),
         distanceFromPrev: Math.round(dist),
         travelMinutesFromPrev: travel,
-        arriveTime: this.formatClock(prevClock + travel),
+        arriveTime: this.formatClock(
+          Math.max(prevClock + travel, this.mealNotBefore(target)),
+        ),
         stayMinutes,
       };
     }

@@ -9,7 +9,11 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { SpotService } from './spot.service';
-import { LocationSpotQueryDto, ZoneSpotQueryDto } from './dto/spot-query.dto';
+import {
+  LocationSpotQueryDto,
+  ReplacementQueryDto,
+  ZoneSpotQueryDto,
+} from './dto/spot-query.dto';
 import { SpotIntroDto } from './dto/spot-intro.dto';
 import { PlaceDto } from '../common/dto/place.dto';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
@@ -83,6 +87,23 @@ export class SpotController {
   @ApiOkResponse({ type: [PlaceDto] })
   findByLocation(@Query() query: LocationSpotQueryDto) {
     return this.spotService.findByLocation(query);
+  }
+
+  @Get('replacements')
+  @ApiOperation({
+    summary: '코스 장소 교체 후보 ("이 장소 바꾸기")',
+    description: [
+      '바꾸려는 장소 주변에서 코스에 넣을 만한 관광지·식당을 가까운 순으로 최대 12곳 제공합니다.',
+      '',
+      '**🔧 가공**: locationBasedList2(관광지·문화시설·레포츠 또는 음식점) → 같은 감성존 시군구만 → 코스 생성과 같은 품질 기준으로 제외 → 이름만 다른 같은 장소 합치기.',
+      '`style=PET` 이면 반려동물 동반여행 서비스에서 확인된 곳을 앞에 둡니다(`petAllowed: true`).',
+      '',
+      '고른 후보는 `PATCH /saved-courses/{id}/items` 로 반영합니다.',
+    ].join('\n'),
+  })
+  @ApiOkResponse({ type: [PlaceDto] })
+  findReplacements(@Query() query: ReplacementQueryDto) {
+    return this.spotService.findReplacements(query);
   }
 
   @Get('area-codes')

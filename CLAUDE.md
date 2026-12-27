@@ -28,6 +28,10 @@ pm2로 함께 배포됨(운영 서버 별도 없음 — `DEPLOY.md` 참고).
 - `npx prisma migrate dev`를 처음 이 세션에서 돌릴 때 `P3014`(shadow DB 권한 에러)가 났었음 →
   `GRANT ALL PRIVILEGES ON *.* TO 'planlog'@'%'`로 해결(이미 적용됨, 재발 시 참고).
 
+- **재부팅 후 자동 실행**: `~/Library/LaunchAgents/com.planlog.start.plist` → `/Users/macmini/planlog/ops/start-on-login.sh`
+  (Colima → planlog-mysql → `pm2 resurrect`, 로그는 같은 폴더의 `start.log`). Docker 는 Colima 로 돈다.
+  nginx 는 `ops/install-nginx-autostart.sh`(sudo)로 등록한다. pm2 구성을 바꾸면 `pm2 save` 를 해야 되살아난다.
+
 ## 3. 기술 스택 / 도메인 규칙
 
 - NestJS 11 + TypeScript, Prisma 7(MySQL, mariadb adapter) + Swagger + JWT(Passport)
@@ -103,10 +107,8 @@ DB 스키마를 바꾸지 않고 이렇게 해결한 이유: 스탬프는 코스
 - `day` + `order` 지정 → 기존 항목을 다른 후보로 **교체**. 그 날 이후 항목들의 거리/시간/도착시각을
   연쇄 재계산(코스 생성과 같은 haversine/travelMinutes 로직 재사용, `src/common/geo.ts`).
 - `order` **생략** → **추가** 모드 — 그 날 마지막에 새 숙소(STAY) 항목을 추가("숙소 선택하기").
-- ⚠️ 그 날의 "출발 앵커" 좌표는 payload에 저장돼 있지 않음(코스 생성 시 in-memory 변수였을 뿐).
-  그래서 그 날 **1번째 항목을 교체**하면 그 항목을 새 출발점으로 재정의한다(이동거리 0으로 리셋,
-  시작 시각만 유지). 이건 근본적으로 데이터 부족에 의한 설계 타협이며, 완벽한 해법이 아님 —
-  나중에 CourseDayDto에 anchor 좌표를 별도 저장하면 더 정확해질 수 있음.
+- 1일차 **1번째 항목을 교체**하면 payload 의 `startMapX/startMapY`(출발역 등)에서 다시 계산한다. 출발지를
+  고르지 않았거나 2026-12-28 이전에 저장한 코스는 이 값이 없어 이동거리를 0 으로 둔다. 2일차부터는 전날 숙소 기준.
 - 후보 조회: `GET /spots/location`(장소/점심, contentTypeId=39면 음식점), `GET /accommodations/location`
   (숙소, TourAPI엔 위치기반 숙소 조회 API가 따로 없어서 `locationBasedList2`를 contentTypeId=32로 호출).
   둘 다 `excludeContentIds`(쉼표구분)로 이미 코스에 있는 곳 제외 가능.
@@ -142,6 +144,7 @@ GET    /auth/me/recent-activities  🔒      최근 활동 피드
 
 GET    /spots                             감성존 기반 관광지 조회 (excludeContentIds 지원)
 GET    /spots/location                    위치기반 관광지 조회 (교체 후보용)
+GET    /spots/replacements                "이 장소 바꾸기" 후보 (코스 품질 기준·존·PET 우선 적용)
 GET    /spots/{contentId}                 관광지 상세 (OptionalJwtAuthGuard)
 GET    /spots/{contentId}/images          관광지 이미지 목록
 
