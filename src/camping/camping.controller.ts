@@ -14,6 +14,7 @@ export class CampingController {
       '고캠핑 정보 조회서비스(GoCamping basedList)에서 강원도 캠핑장을 제공합니다.',
       '',
       '**입력**',
+      '- `zone`: 감성존 필터(선택)',
       '- `petOnly`: `true`면 반려동물 동반 가능 캠핑장만',
       '- `numOfRows`(1~100, 기본 20), `pageNo`(기본 1)',
       '',

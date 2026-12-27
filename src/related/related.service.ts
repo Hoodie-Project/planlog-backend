@@ -57,14 +57,17 @@ export class RelatedService {
     const baseYm = query.baseYm ?? this.defaultBaseYm();
 
     const results = await Promise.all(
-      codes.map((code) => this.fetchRegion(code, baseYm)),
+      // 이름으로 찾을 때는 기준 관광지를 넓게 받아야 매칭된다
+      codes.map((code) =>
+        query.keyword?.trim()
+          ? this.fetchRegionWide(code, baseYm)
+          : this.fetchRegion(code, baseYm),
+      ),
     );
     const rows = results.flat();
 
     const keyword = query.keyword?.trim();
-    const filtered = keyword
-      ? rows.filter((r) => r.tAtsNm?.includes(keyword))
-      : rows;
+    const filtered = keyword ? this.filterByBaseName(rows, keyword) : rows;
 
     return this.groupByBase(filtered, query.limit ?? 10);
   }
@@ -99,6 +102,24 @@ export class RelatedService {
       );
     }
     return out;
+  }
+
+  /**
+   * 기준 관광지명으로 필터. 정확히 일치하는 곳이 있으면 그것만,
+   * 없으면 "강릉 오죽헌·시립박물관" ↔ "오죽헌" 처럼 한쪽이 다른 쪽을 포함하는 곳.
+   */
+  private filterByBaseName(
+    rows: RelatedRawItem[],
+    keyword: string,
+  ): RelatedRawItem[] {
+    const key = normalizeSpotName(keyword);
+    if (key.length < 2) return [];
+    const exact = rows.filter((r) => normalizeSpotName(r.tAtsNm) === key);
+    if (exact.length > 0) return exact;
+    return rows.filter((r) => {
+      const name = normalizeSpotName(r.tAtsNm);
+      return name.includes(key) || (name.length >= 3 && key.includes(name));
+    });
   }
 
   private resolveSigunguCodes(query: RelatedQueryDto): string[] {

@@ -1,7 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBooleanString, IsInt, IsOptional, Max, Min } from 'class-validator';
+import {
+  IsBooleanString,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  Max,
+  Min,
+} from 'class-validator';
+import { Zone, ZONE_META } from '../common/gangwon.constants';
 import { TourApiService } from '../tour-api/tour-api.service';
 
 const GOCAMPING_SERVICE = 'GoCamping';
@@ -23,6 +31,14 @@ interface GoCampingRawItem {
 }
 
 export class CampingQueryDto {
+  @ApiPropertyOptional({
+    description: '감성존 (해당 존의 시군 캠핑장만)',
+    enum: Zone,
+  })
+  @IsOptional()
+  @IsEnum(Zone)
+  zone?: Zone;
+
   @ApiPropertyOptional({
     description: '반려동물 동반 가능 캠핑장만',
     default: false,
@@ -83,6 +99,15 @@ export class CampingService {
     if (petOnly) {
       campings = campings.filter((c) => c.petAllowed);
     }
+
+    if (query.zone) {
+      const { cities } = ZONE_META[query.zone];
+      campings = campings.filter((c) =>
+        cities.some((city) => c.sigungu?.startsWith(city)),
+      );
+    }
+    // 사진이 있는 캠핑장을 먼저
+    campings.sort((a, b) => Number(!!b.image) - Number(!!a.image));
 
     // 간단 페이징
     const start = ((query.pageNo ?? 1) - 1) * (query.numOfRows ?? 20);
