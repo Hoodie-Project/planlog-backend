@@ -94,6 +94,9 @@ const WALKABLE_MEAL_MIN = 2;
 /** 뚜벅이가 식당·숙소까지 걷는 거리의 상한(m, 약 45분). 넘으면 넣지 않는다 */
 const WALK_RELAX_METERS = 3000;
 
+/** 출발지가 존 밖일 때, 가장 가까운 관광지에서 이만큼(m) 더 들어간 곳까지 첫 지역으로 본다 */
+const ENTRY_RANGE_METERS = 12000;
+
 /** 대표 이름이 같을 때 같은 장소로 볼 거리(m) */
 const SAME_PLACE_METERS = 3000;
 
@@ -173,15 +176,21 @@ export class CourseService {
       );
     }
 
+    // 출발지가 존과 떨어져 있으면 첫 구간은 걷지 않고 대중교통으로 이동한다고 본다
+    let startsFar = false;
+    let nearestToStart = 0;
     if (explicitStart) {
       const nearestMeters = Math.min(
         ...spotPool.map((c) => haversineMeters(explicitStart, c.pos)),
       );
-      const nearestMinutes = travelMinutes(nearestMeters, transport);
+      nearestToStart = nearestMeters;
+      startsFar = nearestMeters > maxLeg;
+      const firstLeg = this.legTransport(transport, nearestMeters, true);
+      const nearestMinutes = travelMinutes(nearestMeters, firstLeg);
       if (nearestMinutes > START_ZONE_MAX_MINUTES) {
         throw new BadRequestException(
           `선택하신 출발지가 '${ZONE_META[zone].label}'과 너무 멀리 떨어져 있어요` +
-            `(${this.transportLabel(transport)} 기준 가장 가까운 관광지까지 약 ` +
+            `(${firstLeg === transport ? this.transportLabel(transport) : '대중교통'} 기준 가장 가까운 관광지까지 약 ` +
             `${Math.round(nearestMinutes / 60)}시간, ${Math.round(nearestMeters / 1000)}km). ` +
             '더 가까운 감성존이나 출발지, 또는 이동수단을 선택해주세요.',
         );
@@ -217,16 +226,27 @@ export class CourseService {
       if (available.length === 0) break;
 
       // 1일차는 출발좌표 우선, 이후엔 매일 새 밀집 클러스터에서 시작(지역 탐색 + 다양성)
-      const anchor =
-        d === 0 && explicitStart
-          ? explicitStart
-          : this.pickAnchorRandom(available, maxLeg, rng);
+      const start = d === 0 ? explicitStart : null;
+      // 출발지가 멀면 가장 가까운 외딴 곳 하나에 묶이지 않도록, 존 입구 쪽 밀집 지역에서 시작한다
+      const routeStart =
+        start && startsFar
+          ? this.pickAnchorRandom(
+              available.filter(
+                (c) =>
+                  haversineMeters(start, c.pos) <=
+                  nearestToStart + ENTRY_RANGE_METERS,
+              ),
+              maxLeg,
+              rng,
+            )
+          : (start ?? this.pickAnchorRandom(available, maxLeg, rng));
+      const anchor = start ?? routeStart;
 
       const daySpots =
         relatedMap.size > 0
           ? this.routeRelatedAware(
               available,
-              anchor,
+              routeStart,
               spotCount,
               maxLeg,
               rng,
@@ -234,7 +254,13 @@ export class CourseService {
               nameIndex,
               legs,
             )
-          : this.routeNearestRandom(available, anchor, spotCount, maxLeg, rng);
+          : this.routeNearestRandom(
+              available,
+              routeStart,
+              spotCount,
+              maxLeg,
+              rng,
+            );
       if (daySpots.length === 0) break;
       daySpots.forEach((s) => used.add(s.raw.contentid));
 
@@ -340,6 +366,17 @@ export class CourseService {
     reasons.push(
       `${this.transportLabel(transport)} 기준 한 구간 이동 범위 내에서 동선을 짰어요.`,
     );
+
+    const firstItem = days[0]?.items[0];
+    if (
+      firstItem &&
+      this.legTransport(transport, firstItem.distanceFromPrev, true) !==
+        transport
+    ) {
+      reasons.push(
+        `출발지에서 첫 장소까지는 멀어서 대중교통 약 ${firstItem.travelMinutesFromPrev}분으로 계산했어요.`,
+      );
+    }
 
     if (matchedLegs > 0) {
       reasons.push(
@@ -938,7 +975,10 @@ export class CourseService {
       stayMin: number,
     ): void => {
       const dist = haversineMeters(prevPos, c.pos);
-      const travel = travelMinutes(dist, transport);
+      const travel = travelMinutes(
+        dist,
+        this.legTransport(transport, dist, items.length === 0),
+      );
       clock += travel;
       items.push({
         order: items.length + 1,
@@ -1008,6 +1048,19 @@ export class CourseService {
       }
     }
     return items;
+  }
+
+  /** 구간별 이동수단. 뚜벅이라도 출발지에서 첫 장소까지 걷기 먼 거리면 대중교통으로 본다 */
+  private legTransport(
+    transport: Transport,
+    meters: number,
+    isFirstLeg: boolean,
+  ): Transport {
+    return transport === Transport.WALK &&
+      isFirstLeg &&
+      meters > WALK_RELAX_METERS
+      ? Transport.KTX
+      : transport;
   }
 
   private fmt(minutes: number): string {
