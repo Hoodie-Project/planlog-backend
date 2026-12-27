@@ -396,15 +396,20 @@ export class AccommodationService {
   }
 
   /**
-   * 숙소명/분류코드 휴리스틱으로 혼행 4유형 분류.
-   * (정밀 분류는 detailIntro2 의 객실수·편의시설 데이터로 고도화 예정)
+   * 혼행 4유형 분류. 이름에 유형이 드러나면 이름을, 아니면 TourAPI 분류체계(lclsSystm3)를 따른다.
+   * AC03 펜션·한옥·농어촌민박, AC05 캠핑, AC06 게스트하우스·유스호스텔, AC0201 콘도, VE0502 리조트
    */
   private classify(raw: StayRawItem): StayType {
     const t = raw.title ?? '';
-    if (/캠핑|글램핑|카라반|오토캠핑/.test(t)) return StayType.CAMPING;
+    const code = raw.lclsSystm3 ?? '';
+    if (/캠핑|글램핑|카라반/.test(t)) return StayType.CAMPING;
     if (/게스트하우스|호스텔|게하|GH/i.test(t)) return StayType.SOCIAL;
-    if (/펜션|풀빌라|리조트|스테이|한옥/.test(t)) return StayType.HEALING;
-    if (/모텔|여관|민박|호텔/.test(t)) return StayType.VALUE;
+    if (/펜션|풀빌라|리조트|한옥/.test(t)) return StayType.HEALING;
+    if (code.startsWith('AC05')) return StayType.CAMPING;
+    if (code.startsWith('AC06')) return StayType.SOCIAL;
+    if (/스테이/.test(t) || /^(AC03|AC0201|VE0502)/.test(code)) {
+      return StayType.HEALING;
+    }
     return StayType.VALUE;
   }
 

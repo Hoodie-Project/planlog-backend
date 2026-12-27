@@ -124,12 +124,14 @@ export class CampingService {
       'basedList',
       { numOfRows: 4000, pageNo: 1 },
     );
-    return items
-      .filter((c) => (c.doNm ?? '').includes('강원'))
-      .filter((c) => !c.manageSttus || c.manageSttus === '운영')
-      // 특정 기관·지역민 전용 시설은 여행자가 이용할 수 없다
-      .filter((c) => !/수련원|수련관|연수원/.test(c.facltNm ?? ''))
-      .map((c) => this.toDto(c));
+    return (
+      items
+        .filter((c) => (c.doNm ?? '').includes('강원'))
+        .filter((c) => !c.manageSttus || c.manageSttus === '운영')
+        // 특정 기관·지역민 전용 시설은 여행자가 이용할 수 없다
+        .filter((c) => !/수련원|수련관|연수원/.test(c.facltNm ?? ''))
+        .map((c) => this.toDto(c))
+    );
   }
 
   private toDto(c: GoCampingRawItem): CampingDto {
