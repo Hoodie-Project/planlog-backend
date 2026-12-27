@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OptInDto } from './dto/opt-in.dto';
 import { Zone, ZONE_META } from '../common/gangwon.constants';
@@ -10,6 +14,16 @@ export class MatchService {
   /** 매칭 옵트인(동일 존·날짜 메이트 찾기에 참여) */
   optIn(userId: string, dto: OptInDto) {
     const travelDate = new Date(dto.travelDate);
+    if (Number.isNaN(travelDate.getTime())) {
+      throw new BadRequestException('여행 날짜가 올바르지 않아요.');
+    }
+    // 한국 날짜 기준 오늘보다 이전이면 거절
+    const today = new Date(Date.now() + 9 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    if (dto.travelDate < today) {
+      throw new BadRequestException('지난 날짜로는 신청할 수 없어요.');
+    }
     return this.prisma.matchOptIn.upsert({
       where: {
         userId_zone_travelDate: { userId, zone: dto.zone, travelDate },

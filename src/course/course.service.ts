@@ -63,6 +63,8 @@ const DAY_START = 10 * 60; // 기본 시작 시각 10:00 (분)
 const LUNCH_AFTER = 12 * 60; // 12:00 넘으면 점심 삽입
 const LUNCH_UNTIL = 15 * 60; // 15:00 넘으면 점심은 생략
 const DINNER_AFTER = 17 * 60 + 30; // 저녁은 17:30 이후
+const LAST_SPOT_ARRIVAL = 20 * 60 + 30; // 20:30 이후에는 새 관광지를 넣지 않음
+const LAST_MEAL_START = 21 * 60; // 21:00 이후에는 식사를 넣지 않음
 const FAMILY_LEG_RATIO = 0.6; // 가족과 함께: 한 구간 최대 이동거리 축소 비율
 /** 관광지 풀 다양성 — 관광지뿐 아니라 문화시설·레포츠도 섞어 매번 비슷한 장소만 나오지 않게 함 */
 const SPOT_CONTENT_TYPES = [
@@ -253,7 +255,6 @@ export class CourseService {
               rng,
             );
       if (daySpots.length === 0) break;
-      daySpots.forEach((s) => used.add(s.raw.contentid));
 
       const items = this.buildItinerary(
         daySpots,
@@ -261,12 +262,15 @@ export class CourseService {
         isLast ? null : stayPool,
         anchor,
         transport,
-        dayStart,
+        // 도착 시간은 첫날에만 해당한다. 다음 날부터는 늦어도 10시에 시작한다
+        d === 0 ? dayStart : Math.min(dayStart, DAY_START),
         spotStayMin,
         used,
         rng,
         maxLeg,
       );
+      // 시간이 늦어 빠진 장소는 다음 날 다시 고를 수 있게, 실제로 넣은 곳만 사용 처리한다
+      items.forEach((it) => used.add(it.contentId));
       const distance = items.reduce((s, it) => s + it.distanceFromPrev, 0);
       const travel = items.reduce((s, it) => s + it.travelMinutesFromPrev, 0);
       const spotN = items.filter((i) => i.type === CourseItemType.SPOT).length;
@@ -357,6 +361,11 @@ export class CourseService {
     reasons.push(
       `${this.transportLabel(transport)} 기준 한 구간 이동 범위 내에서 동선을 짰어요.`,
     );
+
+    const firstArrival = days[0]?.items[0]?.arriveTime;
+    if (firstArrival && firstArrival >= '16:00') {
+      reasons.push('도착 시간이 늦은 첫날은 무리하지 않게 가볍게 짰어요.');
+    }
 
     const firstItem = days[0]?.items[0];
     if (
@@ -1041,13 +1050,23 @@ export class CourseService {
     for (const spot of spots) {
       if (!lunchDone && clock >= LUNCH_AFTER && clock < LUNCH_UNTIL) {
         lunchDone = pushMeal(pickMealBefore(spot), LUNCH_AFTER);
-      } else if (!dinnerDone && clock >= DINNER_AFTER) {
+      } else if (
+        !dinnerDone &&
+        clock >= DINNER_AFTER &&
+        clock <= LAST_MEAL_START
+      ) {
         dinnerDone = pushMeal(pickMealBefore(spot), DINNER_AFTER);
       }
+      const arrival =
+        clock + travelMinutes(haversineMeters(prevPos, spot.pos), transport);
+      // 밤늦게 도착하는 장소는 넣지 않는다. 다만 빈 일정이 되지는 않게 한다
+      if (arrival > LAST_SPOT_ARRIVAL && (items.length > 0 || stayPool)) break;
       push(spot, CourseItemType.SPOT, spotStayMin);
     }
     if (!lunchDone && clock < LUNCH_UNTIL) pushMeal(pickMeal(), LUNCH_AFTER);
-    if (!dinnerDone) pushMeal(pickMeal(), DINNER_AFTER);
+    if (!dinnerDone && clock <= LAST_MEAL_START) {
+      pushMeal(pickMeal(), DINNER_AFTER);
+    }
     if (stayPool) {
       // 반려동물 스타일이면 동반 가능이 확인된 숙소를 먼저 찾고, 근처에 없으면 전체에서 고른다
       const confirmed = stayPool.filter((c) => c.score >= PET_PRIORITY_BONUS);
