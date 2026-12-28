@@ -40,7 +40,9 @@ pm2로 함께 배포됨(운영 서버 별도 없음 — `DEPLOY.md` 참고).
 - 감정(Mood) 고정 8종 — `src/common/mood.constants.ts` (감사한/기분좋은/설렘/신나는/자유로움/즐거운/평온함/뿌듯한).
   리뷰 작성 모달의 "감정 선택" 칩과 정확히 일치해야 함(Figma 확인됨)
 - TourAPI(한국관광공사 KorService2 등)는 `src/tour-api/tour-api.service.ts` 하나만 경유.
-  30분 메모리 캐시. **`detailCommon2`에 `defaultYN`/`firstImageYN`/`addrinfoYN`/`mapinfoYN`/`overviewYN`
+  30분 캐시, `areaBasedList2` 만 2시간(메모리 + `tmp/tour-cache.json`, 재시작해도 유지, 인증키 미포함).
+  **오퍼레이션별 하루 1,000회 한도**가 있어 대량 테스트를 하면 운영 코스 생성이 막힌다. 한도를 넘기면
+  재시도 없이 직전 응답(최대 24시간)을 쓴다. `tmp/tour-cache.json` 을 지우지 말 것. **`detailCommon2`에 `defaultYN`/`firstImageYN`/`addrinfoYN`/`mapinfoYN`/`overviewYN`
   파라미터를 주면 `INVALID_REQUEST_PARAMETER_ERROR`로 100% 실패한다**(TourAPI 스펙 변경, 2026-09-20
   발견·수정됨). `contentId`만 주면 overview 포함 전체가 기본으로 내려옴 — 이 패턴 유지할 것.
   TourAPI엔 기차역·버스터미널이 데이터로 없음(관광지가 아니라서) → `GET /stations`는 고정 상수.
